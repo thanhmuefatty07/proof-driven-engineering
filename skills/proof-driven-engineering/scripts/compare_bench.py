@@ -12,7 +12,10 @@ DEFAULT_SEED = 0x5EEDBEEF
 
 
 def is_real_number(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(float(value))
+    try:
+        return type(value) in (int, float) and math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def quantile(sorted_values: list[float], p: float) -> float:
@@ -189,37 +192,39 @@ def compare(record: dict[str, object], bootstrap_iters: int = DEFAULT_BOOTSTRAP_
 
     base_stats = summarize(base_samples)
     cand_stats = summarize(cand_samples)
-    base_med = float(base_stats["median"])
-    cand_med = float(cand_stats["median"])
-
-    if direction == "lower_is_better":
-        speedup_ratio = base_med / cand_med
-        pct_improvement = (base_med - cand_med) / base_med * 100.0
-        paired_median_ratio = (
-            quantile(sorted(b / c for b, c in zip(base_samples, cand_samples)), 0.50)
-            if paired
-            else None
-        )
+    lower = direction == "lower_is_better"
+    if paired:
+        pairs = zip(base_samples, cand_samples)
+        ratios = sorted(b / c if lower else c / b for b, c in pairs)
+        speedup_ratio = quantile(ratios, 0.50)
     else:
-        speedup_ratio = cand_med / base_med
-        pct_improvement = (cand_med - base_med) / base_med * 100.0
-        paired_median_ratio = (
-            quantile(sorted(c / b for b, c in zip(base_samples, cand_samples)), 0.50)
-            if paired
-            else None
-        )
+        base_med = float(base_stats["median"])
+        cand_med = float(cand_stats["median"])
+        speedup_ratio = base_med / cand_med if lower else cand_med / base_med
 
+    def improvement(ratio: float) -> float:
+        if not math.isfinite(ratio) or ratio <= 0:
+            raise ValueError("Unrepresentable ratio")
+        return (1.0 - 1.0 / ratio if lower else ratio - 1.0) * 100.0
+
+    pct_improvement = improvement(speedup_ratio)
     ci_low, ci_high = bootstrap_ratio_ci(
         base_samples, cand_samples, direction, paired, bootstrap_iters
     )
     delta = cliffs_delta(base_samples, cand_samples, direction)
-    u_stat, p_val = mann_whitney_u(base_samples, cand_samples)
-
-    improve_floor = 1.0 + (min_effect_pct / 100.0)
-    regress_ceiling = 1.0 / improve_floor
-    if ci_low >= improve_floor:
+    u_stat, p_val = (None, None) if paired else mann_whitney_u(base_samples, cand_samples)
+    fraction = min_effect_pct / 100.0
+    if lower:
+        improve_floor = 1.0 / (1.0 - fraction) if fraction < 1.0 else math.inf
+        regress_ceiling = 1.0 / (1.0 + fraction)
+    else:
+        improve_floor = 1.0 + fraction
+        regress_ceiling = 1.0 - fraction
+    if not all(math.isfinite(x) for x in (pct_improvement, improvement(ci_low), improvement(ci_high))):
+        raise ValueError("Unrepresentable change")
+    if ci_low > 1.0 and ci_low >= improve_floor:
         verdict = "SIGNIFICANT_IMPROVEMENT"
-    elif ci_high <= regress_ceiling:
+    elif ci_high < 1.0 and ci_high <= regress_ceiling:
         verdict = "SIGNIFICANT_REGRESSION"
     else:
         verdict = "INDISTINGUISHABLE_FROM_NOISE"
@@ -244,7 +249,8 @@ def compare(record: dict[str, object], bootstrap_iters: int = DEFAULT_BOOTSTRAP_
             **cand_stats,
         },
         "speedup_ratio": speedup_ratio,
-        "paired_median_ratio": paired_median_ratio,
+        "paired_median_ratio": speedup_ratio if paired else None,
+        "estimand": "median_of_pair_ratios" if paired else "ratio_of_medians",
         "pct_improvement": pct_improvement,
         "bootstrap_95ci": [ci_low, ci_high],
         "bootstrap_iters": bootstrap_iters,
@@ -304,9 +310,14 @@ def main() -> int:
         return 1
 
     assert isinstance(record, dict)
-    result = compare(record, bootstrap_iters=args.bootstrap_iters)
+    try:
+        result = compare(record, bootstrap_iters=args.bootstrap_iters)
+        serialized = json.dumps(result, indent=2, allow_nan=False)
+    except (ArithmeticError, ValueError) as exc:
+        print(f"Comparison out of range ({type(exc).__name__})", file=sys.stderr)
+        return 1
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(serialized)
     else:
         ci = result["bootstrap_95ci"]
         base = result["baseline"]
@@ -323,10 +334,10 @@ def main() -> int:
             f"  candidate [{cand['label']}]: n={cand['n']} median={cand['median']:.4g} "
             f"iqr={cand['iqr']:.4g} mad={cand['mad']:.4g} p99={cand['p99']:.4g}"
         )
+        rank = "" if result["paired"] else f" mwu_p={result['mann_whitney_p_approx']:.4g}"
         print(
-            f"  speedup={result['speedup_ratio']:.4f}x ({result['pct_improvement']:+.2f}%) "
-            f"95%CI=[{ci[0]:.4f}x, {ci[1]:.4f}x] cliffs_delta={result['cliffs_delta']:+.3f} "
-            f"mwu_p={result['mann_whitney_p_approx']:.4g}"
+            f"  {result['estimand']} speedup={result['speedup_ratio']:.4f}x ({result['pct_improvement']:+.2f}%) "
+            f"95%CI=[{ci[0]:.4f}x, {ci[1]:.4f}x] marginal_cliffs_delta={result['cliffs_delta']:+.3f}{rank}"
         )
         for warn in result["warnings"]:
             print(f"  warning: {warn}")

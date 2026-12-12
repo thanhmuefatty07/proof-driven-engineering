@@ -20,13 +20,10 @@ from import module namespaces (e.g., `PyYAML` provides `yaml`, `beautifulsoup4` 
 `bs4`, `scikit-learn` provides `sklearn`). Never assume an import name can be installed
 directly. Verify the mapping from trusted project metadata or upstream source.
 
-Large language models hallucinate package names at rates between 5.2% and 21.7%
-(Lazaar et al., USENIX Security 2024). Attackers actively exploit this via "slopsquatting,"
-monitoring generated code patterns to register phantom package names on PyPI, npm, or
-crates.io containing malicious payloads. Agents are strictly forbidden from speculative
-dependency installation: never run `pip install`, `npm install`, or `cargo add` to resolve
-a `ModuleNotFoundError` or missing import unless the user explicitly requested adding that
-specific package.
+Treat a missing import as a diagnostic signal. Inspect the selected environment,
+module shadowing and the locked install procedure first. Restore verified declared
+dependencies through the project's normal workflow when authorized. Never infer a
+package name from an import and install it speculatively.
 
 For a new dependency, cross-check the official upstream release against trusted
 registry metadata before any installation. A registered name, popularity, or
@@ -44,7 +41,7 @@ integrity checks or add an untrusted registry to satisfy a missing import.
 
 ## Prove the surface and its behavior
 
-Execute the strict **3-Stage Grounding Protocol**:
+Verify each layer with the least disruptive evidence available.
 
 1. **Stage 1 (Identity):** Confirm package identity and exact resolved version
    in project lockfiles or manifests (`pyproject.toml`, `requirements.txt`,
@@ -54,8 +51,9 @@ Execute the strict **3-Stage Grounding Protocol**:
    `inspect.signature()`, or static type stubs `.pyi`). Never guess parameter names,
    optional flags, or return shapes. If a signature is unavailable to reflection,
    use official version-matched documentation and source; do not fabricate it.
-3. **Stage 3 (Target Probe):** Execute a minimal 1-line or 1-call integration probe
-   in the target environment before writing consumer code. Include negative and
+3. **Stage 3 (Target Probe):** Exercise the actual consumer in the target environment
+   when safe. If a probe would have external effects, use an approved isolated
+   target or report the gap. Include negative and
    boundary cases where important assumptions can fail. A mock that accepts invented
    members cannot validate a third-party contract; successful import/compilation alone
    does not prove runtime semantics. Never patch a dependency or invent a compatibility
@@ -85,6 +83,6 @@ established at the required risk level. Source count is not a quality metric.
 
 ## Primary references
 
-- [USENIX Security: Package Hallucinations (Lazaar et al., 2024)](https://www.usenix.org/conference/usenixsecurity24/presentation/lazaar)
+- [USENIX Security: Package Hallucinations (Spracklen et al., 2025)](https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen)
 - [PyPA Distribution Package vs Import Package](https://packaging.python.org/en/latest/discussions/distribution-package-vs-import-package/)
 - [PEP 508 - Dependency specification for Python Software](https://peps.python.org/pep-0508/)

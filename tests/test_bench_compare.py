@@ -105,6 +105,35 @@ class BenchmarkCompareTests(unittest.TestCase):
         result = self.module.compare(record, bootstrap_iters=400)
         self.assertTrue(result["warnings"])
 
+    def test_gate_uses_percentage_change_from_baseline_in_both_directions(self):
+        for direction, candidate, floor, expected in [
+            ("lower_is_better", 90.5, 10, "INDISTINGUISHABLE_FROM_NOISE"),
+            ("lower_is_better", 90, 10, "SIGNIFICANT_IMPROVEMENT"),
+            ("lower_is_better", 110, 10, "SIGNIFICANT_REGRESSION"),
+            ("higher_is_better", 90.5, 10, "INDISTINGUISHABLE_FROM_NOISE"),
+            ("higher_is_better", 90, 10, "SIGNIFICANT_REGRESSION"),
+            ("higher_is_better", 110, 10, "SIGNIFICANT_IMPROVEMENT"),
+            ("lower_is_better", 100, 0, "INDISTINGUISHABLE_FROM_NOISE"),
+        ]:
+            with self.subTest(direction=direction, candidate=candidate, floor=floor):
+                record = dict(self.record, direction=direction, min_effect_pct=floor,
+                              baseline={"samples": [100] * 7}, candidate={"samples": [candidate] * 7})
+                result = self.run_cli(json.dumps(record), ["--json", "--require-improvement"])
+                self.assertEqual(json.loads(result.stdout)["verdict"], expected)
+                self.assertEqual(result.returncode, 0 if expected == "SIGNIFICANT_IMPROVEMENT" else 2)
+
+    def test_paired_interval_and_point_estimate_use_the_same_observations(self):
+        record = dict(self.record, baseline={"samples": [100] * 4 + [300] * 3},
+                      candidate={"samples": [50, 50, 50, 250, 150, 150, 150]})
+        completed = self.run_cli(json.dumps(record), ["--json", "--require-improvement"])
+        self.assertEqual(completed.returncode, 0)
+        result = json.loads(completed.stdout)
+        self.assertEqual(result["speedup_ratio"], 2.0)
+        self.assertEqual(result["pct_improvement"], 50.0)
+        self.assertEqual(result["bootstrap_95ci"], [2.0, 2.0])
+        self.assertIsNone(result["mann_whitney_p_approx"])
+        self.assertIsNone(result["mann_whitney_u"])
+
     def test_validation_rejects_malformed_inputs(self):
         bad_cases = [
             None,

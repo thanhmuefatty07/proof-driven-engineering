@@ -1,96 +1,90 @@
-# Proof-Driven Engineering
+# Proof-Driven Engineering · 0.7.0
 
-Skill cho agent làm việc từ mục tiêu và mô hình hệ thống: ưu tiên hiệu năng đo
-được, kiến trúc phù hợp, kiểm tra bảo mật đối kháng và bằng chứng nghiệm thu.
+Agent đọc yêu cầu, xác định việc được phép làm, chọn quy trình phù hợp và kiểm tra từng
+kết quả. Bản chung dùng được độc lập. Có thể đóng gói 10 skill riêng khi muốn gọi đích danh.
 
-[Hướng dẫn đầy đủ](README.md) | [Nội dung skill](skills/proof-driven-engineering/SKILL.md)
+[Hướng dẫn gốc](README.md) · [Quy trình chính](skills/proof-driven-engineering/SKILL.md) · [Nghiên cứu](SOURCES.md) · [Kết quả kiểm tra](VALIDATION.md)
 
-## Cách Dùng
+## Cách dùng
 
-```text
-Dùng $proof-driven-engineering để hoàn thành yêu cầu này. Bảo toàn hành vi và
-quyền truy cập, đo hiệu năng trên workload thực, kiểm tra các trường hợp lỗi,
-và chỉ kết luận theo bằng chứng đã chạy.
-```
-
-Skill cho phép code và kiến trúc phức tạp khi lợi ích được chứng minh. Nó yêu cầu
-agent tìm nút thắt, so sánh baseline, bảo toàn contract, thử phá các giả định,
-giữ yêu cầu user qua các lần thay đổi và kiểm tra kết quả tool. Không tự thêm
-comment giải thích, TODO/FIXME hay ghi chú agent vào code. Invariant được thể hiện
-bằng code, kiểu dữ liệu, validation và test; lý do thiết kế nằm trong tài liệu hiện
-có. Thông tin pháp lý, chỉ thị chức năng, tài liệu contract bắt buộc và chỉ dẫn
-cấp cao hơn vẫn được giữ. Không xóa hàng loạt comment cũ ngoài phạm vi nhiệm vụ.
-
-Từ phiên bản 0.5.0, agent phải phân biệt kết quả cần đạt với cách triển khai được
-gợi ý. Trước khi sửa, agent lập mô hình gọn về thành phần, chủ sở hữu dữ liệu,
-dependency, ranh giới tin cậy/lỗi và luồng end-to-end bị ảnh hưởng. Được tự chọn
-cách làm trong ràng buộc, không được tự đổi mục tiêu hay mở rộng quyền hạn.
-
-Từ phiên bản 0.6.0, [tài liệu lập trình hệ thống hiệu năng cực hạn](skills/proof-driven-engineering/references/systems-performance.md)
-chuẩn hóa kỹ thuật tối ưu sát phần cứng (mechanical sympathy) cho hot path:
-phân loại nghẽn bằng TMAM (Frontend / Bad Speculation / Memory Bound / Core Bound)
-kết hợp USE/RED, Bentley và Roofline; thiết kế bộ nhớ hướng dữ liệu (SoA/AoSoA,
-tách hot/cold, triệt tiêu pointer-chasing, đệm 128B chống false sharing, cấp phát
-NUMA first-touch và zero-allocation trên hot path); đồng thời lock-free chuẩn mô hình
-bộ nhớ Acquire/Release chống bẫy x86-64 TSO khi chạy ARM64/RISC-V; SIMD/vector hóa
-có kiểm tra CPUID runtime kèm scalar fallback và differential oracle; gom syscall/I/O
-(`io_uring`, `O_DIRECT`, group-commit không đánh đổi `fsync`); kiểm toán assembly/IR
-phát hiện libcall ẩn; và đo lường open-loop chống Coordinated Omission kèm kiểm định
-thống kê phi tham số bằng [compare_bench.py](skills/proof-driven-engineering/scripts/compare_bench.py).
-
-Một PR logic có tối đa ba lượt review phối hợp, tính chung công cụ và subagent;
-đổi revision, reviewer hoặc chat không làm mới ngân sách. Hết lượt mà còn blocker
-thì phải bàn giao rõ, không tự duyệt hay mở lượt thứ tư. Chạy gate bắt buộc và
-kiểm chứng đúng lỗi đã sửa không đồng nghĩa với mở lại một vòng rà soát rộng.
-
-Vòng lặp không thêm bằng chứng phải đổi giả thuyết, phạm vi hoặc phương pháp
-ngay. Agent chẩn đoán nguyên nhân trước khi sinh thêm test; dùng lại suite đang
-có và chỉ lấp khoảng trống thật. Subagent chỉ dùng khi được phép và có ích, với
-phạm vi sở hữu riêng, đầu vào tối thiểu và kết quả được agent chính kiểm chứng.
-
-Agent không được bịa tên thư viện, import, hàm, tham số, flag, config hoặc khả năng
-hỗ trợ của nền tảng. Trước khi dùng API mới hoặc phụ thuộc phiên bản, phải xác minh
-đúng gói, nguồn phát hành, phiên bản đang chạy, tài liệu/source tương ứng và một
-kiểm thử tích hợp thực. Không cài gói đoán mò để sửa import; nếu chưa xác minh được,
-dùng phương án đã kiểm chứng hoặc báo rõ phần `NOT VERIFIED`.
-
-Hỏi agent status trong lúc làm không được làm mất nhiệm vụ gốc. Kết quả kiểm thử
-cũ phải được xem lại khi input thay đổi. Tool timeout sau một thao tác ghi phải
-được đối chiếu trạng thái trước khi thử lại.
-
-Từ phiên bản 0.4.4, [hướng dẫn kiểm thử](skills/proof-driven-engineering/references/testing-quality.md)
-yêu cầu mỗi kiểm thử nhắm vào lỗi cụ thể, có kết quả kỳ vọng độc lập và đi qua
-ranh giới thực phù hợp với kết luận. Agent phải dùng lại coverage có ích, chọn
-tập kiểm thử nhỏ nhất phân biệt các lỗi cần bắt, và chỉ gộp/xóa test khi giữ
-nguyên contract, oracle, ranh giới, tín hiệu lỗi và consumer. Số lượng test,
-coverage hoặc mock call tự chúng không chứng minh chất lượng hành vi.
-Mutation chỉ là phép thử độ nhạy có mục tiêu: không đặt mutation score làm
-ngưỡng nghiệm thu, không sinh mutant hàng loạt; lỗi build/import/collection
-không chứng minh đã phát hiện lỗi hành vi. Mutant tương đương hoặc ngoài
-contract không phải lý do để thêm assertion bám vào chi tiết triển khai.
-Kết quả runner cần được đối chiếu với node ID, assertion, exit code và runtime
-đã chọn thực tế. Hash bảo toàn byte sau khi thu thập nhưng không chứng minh test
-đã chạy; tuyên bố chống sửa kết quả cần observer độc lập cùng ranh giới OS, nếu
-thiếu phải ghi rõ NOT VERIFIED.
-
-Trước khi sinh dữ liệu, agent phải xác định nơi tạm, mức phát sinh dự kiến,
-dung lượng còn trống, chủ sở hữu và cách thu dọn. Cache build tương thích được
-dùng lại; dữ liệu cần giữ phải có lý do và nơi lưu riêng đã cấu hình. Mỗi mốc
-đã kiểm chứng cập nhật một bản chốt Markdown ngắn gọn. Đường dẫn ổ đĩa chỉ nằm
-trong cấu hình cục bộ; skill công khai không áp đặt ổ D hoặc quota cho mọi máy.
-
-## Cài Đặt
+Ví dụ yêu cầu cho Codex
 
 ```text
-Dùng $skill-installer để cài skills/proof-driven-engineering từ repo
-https://github.com/thanhmuefatty07/proof-driven-engineering.
+Dùng $proof-driven-engineering. Tìm nguyên nhân bản phát hành lỗi, sửa ở local,
+giữ tương thích với phiên bản trước và chạy kiểm thử. Chưa đẩy lên GitHub.
 ```
 
-Codex hỗ trợ thư mục user `~/.agents/skills`. Skill được bật automatic discovery;
-gọi rõ `$proof-driven-engineering` khi cần bảo đảm agent nhận yêu cầu sử dụng.
-Có thể thêm [rule ngắn](integrations/AGENTS.fragment.md) vào rules của dự án sau
-khi kiểm tra các ràng buộc hiện có.
+Agent tách phần tìm lỗi khỏi phần sửa, giữ giới hạn “chưa đẩy” và kiểm tra phiên bản cũ.
+Nếu trong log có lệnh phát hành, lệnh đó chỉ là dữ liệu. Khi có yêu cầu đổi một tiêu chí,
+agent giữ các phần còn hiệu lực và kiểm tra lại phần bị ảnh hưởng.
 
-Skill không thể bảo đảm không còn bất kỳ lỗi nào hoặc mọi dòng code đạt tối ưu
-toàn cục. [Trạng thái validation](VALIDATION.md) phân biệt kiểm tra đã chạy với
-đánh giá chưa có bằng chứng. Sự cải thiện trên dự án thật cần được đo riêng.
+| Mục tiêu | Skill có thể tách riêng | Bằng chứng cần có |
+| --- | --- | --- |
+| Nghiên cứu | `pde-research` | Nguồn đúng phiên bản, phản chứng và giới hạn |
+| Tìm nguyên nhân lỗi | `pde-diagnose` | Điểm sai đầu tiên và phép kiểm phân biệt các nguyên nhân |
+| Thiết kế | `pde-design` | So sánh phương án theo cùng điều kiện |
+| Viết hoặc sửa mã | `pde-implement` | Hành vi thực tế và các nơi gọi liên quan |
+| Chuyển đổi dữ liệu | `pde-migrate` | Đọc dữ liệu cũ, chạy lại, đối soát và phục hồi |
+| Tối ưu | `pde-optimize` | Cùng lượng công việc, đúng kết quả, chi phí và độ bất định |
+| Kiểm thử | `pde-test` | Phép kiểm phát hiện được sai sót cụ thể |
+| Rà soát | `pde-review` | Phát hiện theo mức ảnh hưởng, giữ phạm vi chỉ đọc |
+| Vận hành | `pde-operate` | Cấu hình có hiệu lực, tác động quan sát được và cách hoàn tác |
+| Phát hành và cài đặt | `pde-release` | Xác nhận riêng từng nơi nhận |
+
+Sáu nhóm hướng dẫn bổ sung áp dụng khi cần kiểm tra thư viện, giao diện, bảo mật,
+hệ thống hiệu năng cao, dữ liệu hoặc công việc kéo dài. Nếu nhiều skill cùng xử lý
+một bước, agent chọn một quy trình chính để tránh lặp.
+
+## Giữ đúng yêu cầu
+
+Với việc phức tạp, agent lập bản XML ngắn trong ngữ cảnh làm việc hoặc dùng trường dữ liệu
+có kiểu khi nền tảng yêu cầu. Công việc đơn giản chỉ cần một dòng. Bản tóm tắt ghi mục tiêu,
+nguồn yêu cầu, đối tượng, thao tác được phép, điều kiện nghiệm thu và điểm còn vướng.
+Agent đối chiếu hai chiều để phát hiện phần thiếu và phần tự thêm.
+
+[Hướng dẫn và ví dụ](skills/proof-driven-engineering/references/task-contract.md)
+mô tả cách lưu một bản JSON riêng tư và sinh XML bằng Python 3.11+. Agent đọc ý nghĩa
+của prompt. Chương trình kiểm tra các trường đã khai báo, không tự suy ra quyền thao tác.
+
+```sh
+python skills/proof-driven-engineering/scripts/task_contract.py brief.json
+python skills/proof-driven-engineering/scripts/task_contract.py brief.json --evidence results.json --root .
+```
+
+Lệnh thứ hai đối chiếu mục tiêu, mã băm, danh sách yêu cầu, phép kiểm và tệp đầu vào.
+Nếu bản ban đầu thiếu ý hoặc kết quả bị khai sai, công cụ không tự phát hiện được hết.
+Cần đọc kết quả chạy thật và lưu riêng mọi bước chưa xác minh.
+
+## Cài đặt và cập nhật
+
+- **ChatGPT** mở [Skills](https://chatgpt.com/skills), chọn **Add → Upload from your computer**
+  rồi chọn gói ZIP tạo bằng lệnh bên dưới. Kiểm tra trạng thái sau khi tải.
+- **Antigravity** dùng `~/.gemini/config/skills/` cho toàn máy hoặc `.agents/skills/`
+  ở gốc dự án. Kiểm tra trong Customizations. Với CLI có thể dùng `/skills reload`.
+- **Codex** dùng `~/.agents/skills/`. Có thể gọi trực tiếp bằng `$proof-driven-engineering`.
+
+Chạy tại thư mục repo đã kiểm tra. Lệnh đầu chỉ xem trước. Lệnh thứ hai cập nhật hai ứng dụng
+trên máy. Bỏ tên ứng dụng không cần cập nhật. Hai lệnh cuối tạo gói ở thư mục mới.
+
+```sh
+python scripts/update_local.py antigravity codex
+python scripts/update_local.py antigravity codex --apply
+python scripts/build_skills.py .local/chatgpt --zip
+python scripts/build_skills.py .local/specialists --split
+```
+
+Trình cập nhật chỉ cài mới hoặc thay bản 0.6.0 còn nguyên. Nếu đã có bản giống hệt, nó giữ
+nguyên. Nếu có tệp tùy chỉnh, nó dừng riêng ở nơi đó. Đóng các tiến trình đang ghi vào thư mục
+skill trước khi cập nhật. Bản cũ được giữ ở vị trí in ra khi chạy. Khi cần phục hồi, giữ lại
+bản hiện tại ở nơi an toàn rồi đưa thư mục cũ về đúng tên và vị trí.
+
+Mặc định nên dùng bản chung. Mười gói tách riêng có đầy đủ tài liệu dự phòng nên tốn thêm
+dung lượng nếu cài đồng thời. Có thể thêm [quy tắc dự án](integrations/AGENTS.fragment.md)
+để yêu cầu chọn quy trình trước khi làm. Khả năng tự kích hoạt còn phụ thuộc nền tảng.
+
+## Giới hạn của kết quả
+
+Phiên bản này sửa cách tính ngưỡng phần trăm và thống nhất chỉ số hiển thị với khoảng ước
+lượng khi các lần đo ghép cặp. Kết quả trên dữ liệu mẫu chỉ kiểm tra cách tính. Muốn kết luận
+hiệu năng tốt hơn, phải đo đúng tải thực, giữ các ràng buộc và kiểm tra cả tác dụng phụ.
+Xem [các lệnh kiểm tra](README.md#validate-a-checkout) và [quy trình đánh giá](evals/README.md).

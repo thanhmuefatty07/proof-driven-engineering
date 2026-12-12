@@ -49,6 +49,10 @@ class EvidenceGateTests(unittest.TestCase):
         self.record["requirements"][0]["checks"].append("contract")
         self.assertTrue(self.validate())
 
+    def test_duplicate_requirement_references_are_not_distinct_checks(self):
+        self.record["requirements"][0]["checks"].append("regression")
+        self.assertTrue(self.validate())
+
     def test_changed_source_invalidates_recorded_success(self):
         self.source.write_bytes(b"changed\n")
         self.assertTrue(self.validate())

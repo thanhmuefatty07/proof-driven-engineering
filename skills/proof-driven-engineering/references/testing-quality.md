@@ -54,9 +54,7 @@ separate files for equivalent examples, multiply arbitrary inputs, or generate
 a Cartesian product without a contract or failure model requiring it. Do not add
 tests for reversible prose or mechanical edits merely to raise counts.
 
-Establish pre-implementation independent oracles (TDD): empirical studies across
-industrial teams demonstrate a 40% to 90% pre-release defect density reduction
-from test-first oracles (Nagappan et al., EMSE 2008). For a regression or bug fix,
+Establish an independent oracle before implementation. For a defect, try to
 observe the intended behavioral failure (red) against the known bad behavior before
 implementing the fix (green). An import, collection, syntax, environment, or
 unrelated failure does not establish that the regression test is sensitive.
@@ -102,26 +100,13 @@ check that now supplies that evidence, and any verification limit.
 
 Mutation testing is an optional diagnostic, not a standalone quality measure or
 a required step for every change. A mutation score alone is not an acceptance
-target. Empirical software engineering demonstrates that mutant detection is
-statistically significantly correlated with real fault detection independently
-of code coverage (Just et al., FSE 2014). However, Just et al. also proved that
-approximately 27% of real faults are uncoupled from simple syntactic mutations
-(e.g., operator swaps or constant tweaks), involving complex multi-variable state
-flows, missing validation, or corrupted lifecycle logic.
-
-Therefore, mutation testing must be complemented with explicit semantic boundary
-test matrices:
-- Zero, null, empty, whitespace, and extrema inputs ($N=0, 1, \text{max}-1, \text{max}$)
-- State reset, invalidation, and teardown consistency
-- Concurrent, interleaved, or out-of-order operations
-
-To avoid mutant explosion and developer fatigue from thousands of redundant or
-equivalent mutants, follow Google's monorepo practice (Petrovic & Ivankovic, ICSE
-2018): restrict mutation testing strictly to AST deltas within the changed code
-and its immediate contracts. Use mutation as an oracle sensitivity discriminator—testing
-whether the suite rejects a plausible defect—rather than pursuing an arbitrary
-100% mutation score. Do not generate broad mutant sets or add one test file per
-mutant to increase counts.
+target. A changed operator cannot represent every omitted state transition,
+missing validation rule or recovery failure. Challenge a plausible defect in
+the affected contract. Select the relevant semantic boundaries, for example
+empty inputs, state invalidation, ordering, cancellation or concurrent access.
+Prefer changed code and immediate contracts. Avoid broad mutation campaigns
+without a decision they would inform. Retain distinct cases even if they
+reject the same mutant for different reasons.
 
 Count a mutant as detected only when the intended behavioral assertion fails.
 Compilation, import, collection, setup, or unrelated test failures show a broken

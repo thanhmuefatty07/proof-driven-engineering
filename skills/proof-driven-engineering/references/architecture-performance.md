@@ -67,7 +67,7 @@ candidate. Treat cost estimates as hypotheses, not measurements or speedup claim
 Trace `workload -> critical path -> resource cost -> owner -> consumers`.
 Use profiles, traces, query plans, runtime counters, or controlled experiments.
 Perform systematic bottleneck triage using Brendan Gregg's **USE Method** (Systems
-Performance, 2020) for every hardware/software resource (CPU, memory, storage I/O,
+Performance, 2020) for the implicated resources (CPU, memory, storage I/O,
 network, lock/synchronization):
 - **Utilization:** % of time the resource was busy servicing active work.
 - **Saturation:** Degree of queued work waiting for an overloaded resource.
@@ -89,12 +89,11 @@ in descending order of expected leverage:
 4. **Code Tuning & Instruction Optimizations:** Unroll loops or tune compiler/native
    instructions only on confirmed hot paths after higher tiers are exhausted.
 
-Apply the **Roofline Model** (Williams et al., CACM 2009): determine whether the
-critical kernel is memory-bandwidth bound or arithmetic/compute bound. Optimizing
-instructions on a memory-bandwidth-bound algorithm produces zero speedup; focus
-instead on data compaction and cache reuse. On confirmed CPU/memory hot paths,
-pair Roofline with **Top-Down Microarchitecture Analysis (TMAM)** and the full
-mechanical-sympathy handbook in [systems-performance.md](systems-performance.md).
+For compute or memory kernels with suitable data, estimate the Roofline
+bound and compare it with observed throughput. Investigate bottlenecks with
+available counters or profiles. An upper bound cannot predict the exact gain
+from an edit. Consult [systems-performance.md](systems-performance.md) for
+specialized paths. Skip hardware analysis for unrelated bottlenecks.
 
 Evaluate in descending expected impact, adapting to measured evidence:
 
@@ -157,19 +156,31 @@ by the target path. Report what is included rather than silently moving costs.
 Warm up JIT/cache paths when representative; measure cold paths separately when
 they matter. Control environmental bias (Mytkowicz et al., ASPLOS 2009: thread
 pinning, power/turbo governor, identical flags, identical workload sizes, and
-memory-layout sensitivity). Use repeated interleaved A-B-A-B runs (`N >= 7` for
-consequential claims). Report sample count, central tendency (median), dispersion
-(IQR/MAD), outliers, and nonparametric confidence intervals (optionally validated
-with [compare_bench.py](../scripts/compare_bench.py)). Do not accept a difference
-indistinguishable from measurement noise as an optimization. Include warm-cache
-and cold-cache costs, build time, allocations, and memory when relevant.
+memory-layout sensitivity). Randomize or counterbalance run order, retain
+pairing where appropriate, and choose replication based on variability and the
+effect that matters. Report independent run count, median, dispersion, outliers,
+and uncertainty. The optional [compare_bench.py](../scripts/compare_bench.py)
+summarizes recorded samples. A sample-count cutoff or interval alone cannot
+establish a practical win. Include warm and cold costs, build time, allocations
+and memory when relevant.
 
-For tail claims, use enough samples and an open-loop load generator (fixed
-scheduled arrival times `t_sched`, avoiding Gil Tene's coordinated omission).
-Report errors/timeouts/drops alongside latency (`p50/p95/p99/p99.9/max`); dropped
-requests are not a speedup. Keep offered versus achieved load explicit, and sweep
-core counts against **Gunther's Universal Scalability Law (USL)** for concurrent
-services. A microbenchmark does not establish end-to-end latency or capacity.
+For the optional comparator, set `min_effect_pct` in percent change from the
+baseline and `direction` to `lower_is_better` or `higher_is_better`. Positive
+samples must use the same unit. Use `paired: true` only for matched observations
+in matching order. Paired inference uses the median of the per-pair speedup
+ratios. Otherwise it uses the ratio of medians. The displayed percentage maps
+that same ratio to change from baseline. For a 10% reduction the lower bound of
+the speedup ratio must reach 1 / 0.90. The interval must also exclude equality. The script's verdict names are threshold labels. They cannot
+prove sample independence, variance coverage or statistical power. Cliff's
+delta describes the marginal samples. The independent-sample Mann–Whitney
+outputs are null for paired data. A wide or inconclusive interval does not
+establish equivalence.
+
+For independently arriving work, measure from scheduled arrival to completion
+to capture queueing and avoid coordinated omission. For closed-loop interactions,
+state that model and its limits. Use enough samples for each percentile. Report
+offered and achieved load, errors, timeouts and drops. Measure scaling across
+core counts where relevant. A microbenchmark cannot establish service capacity.
 Prefer demonstrated end-to-end improvements over isolated microbenchmark wins.
 Accept an optimization only when the relevant gain is established and its
 correctness, security, stability, portability, and resource costs remain feasible.
@@ -182,9 +193,9 @@ comparable nonzero values. Never extrapolate beyond measured conditions.
 
 | Mechanism | Required challenge |
 | --- | --- |
-| Cache | Complete mediation: tenant/user/permission cryptographic key binding, invalidation, freshness, eviction, bounded memory, stampede, revocation |
+| Cache | Current authorization on cache hits, isolation by scope, invalidation, freshness, eviction, bounded memory, stampede, revocation |
 | Parallelism | dependency/order semantics, cancellation, bounded concurrency, saturation, races, USL multi-core scaling |
-| Lock-free / Atomics / SeqLock | explicit Acquire/Release happens-before proof, weak memory model (ARM64/RISC-V) verification, 128B false-sharing isolation, ABA/reclamation, bounded reader retries, Miri/Loom/TSan |
+| Lock-free / Atomics / SeqLock | justify ordering and happens-before edges, verify target memory models, measure false sharing and padding costs, ABA/reclamation, bounded reader retries, Miri/Loom/TSan |
 | Pool/arena/zero-copy | lifetime, aliasing, initialization, ownership, NUMA first-touch, retention, use-after-free |
 | Native/SIMD/unsafe | target CPU/runtime support, runtime CPUID dispatch + scalar fallback, AVX-512 frequency check, alignment, page-safe tails, UB, scalar differential oracle, generated assembly/IR |
 | I/O / Storage / Kernel bypass | `fsync`/durability honesty, short reads/`EINTR`, alignment (`O_DIRECT`), `mmap` fault/TLB shootdowns, bounded backpressure |

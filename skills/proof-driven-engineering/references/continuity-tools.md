@@ -2,14 +2,10 @@
 
 ## Keep the active objective recoverable
 
-Maintain a small task contract with requirement IDs and current status. Prefer
-host-native state; use an ignored local checkpoint only when persistence is
-needed and the repository permits it. Long agent sessions suffer from U-shaped
-attention degradation ("Lost in the Middle", Liu et al., TACL 2024), where
-instructions and constraints buried in mid-session conversation history decay.
-To prevent requirement loss, pin and refresh the active task contract at the
-working context boundary after any long sequence of tool executions or interruption.
-Keep secrets, personal data, private logs, and machine-specific paths out of tracked/public files.
+Use the entry point's task contract as the one active record. Keep IDs, status
+and new evidence together in host-native state or an approved private checkpoint.
+After long tool sequences or interruption refresh the goal and open constraints
+from trusted turns and reconcile actual state. Keep secrets, personal data, private logs, and machine-specific paths out of tracked/public files.
 
 ```text
 Objective: the requested outcome
@@ -73,12 +69,10 @@ arguments; inspect the actual schema/CLI help/version. Use appropriate shell
 quoting, literal path APIs, and one shell for filesystem operations. On Windows,
 verify resolved deletion/move targets stay inside the authorized root.
 
-Capture enough results to detect nonzero exit codes, warnings, truncated data,
-pagination, partial completion, and side effects. Enforce strict log and scratch
-isolation: redirect raw tool output exceeding 50 lines or 2 KB to owned disk
-scratch files. Deliver only the exit code, execution time, and decisive filtered
-error lines into the active LLM context to prevent context pollution (Packer et al., 2023).
-If output is incomplete, narrow/fetch missing portions; do not treat silence as success.
+Inspect exit codes, pagination, warnings, truncation and partial effects. Filter
+large output at the source or retain it in an approved private scratch location
+when needed. Keep decisive observations and the location of supporting material.
+Retrieve missing evidence before relying on a summary. Never persist secrets.
 
 A dependent step starts only after its prerequisite is observed complete. An
 accepted job is not a completed operation. Reacquire UI state/refs after navigation
@@ -115,18 +109,13 @@ decision`. Compare new evidence with the previous state, not effort spent or
 number of calls. Repeating the same failure, search results, patch/revert cycle,
 test matrix, review opinion, or worker restatement is not progress.
 
-Apply the **2-Strike Backtracking Invariant** (grounded in Language Agent Tree Search,
-Zhou et al., ICLR 2024): if a proposed patch fails external verification twice, or if
-fixing failure A introduces a regression in a sibling path, do not apply a third
-patch on top. Explicitly revert changes via `git checkout` back to the last clean
-baseline checkpoint before formulating an alternative hypothesis; stop patch thrashing.
-
-Enforce **Extrinsic Feedback Primacy** (Huang et al., ICLR 2024): large language
-models cannot reliably self-correct reasoning intrinsically without external execution
-feedback (compilers, test runners, linters). Introspective claims of correctness
-("I have reviewed this code and verified it is bug-free") are forbidden as evidence.
-Use Reflexion (Shinn et al., NeurIPS 2023): store concise verbal reflections over
-concrete external tool receipts in task memory to prevent cyclic errors.
+If a patch fails twice or causes a sibling regression, stop layering speculative
+fixes. Revisit the invariant and compare a rival explanation. Isolate the
+experiment in a private copy or reverse only attributable hunks after checking
+for overlapping work. Never run a blanket checkout, reset, clean or stash on
+a shared working tree. If authorship is unclear, preserve the file and work on
+an isolated copy. A retry count is a local diagnostic signal, never authority
+to erase user changes. Retain the observed failure, probe and result.
 
 As soon as a cycle supplies no useful evidence, stop that tactic. Inspect the
 first meaningful failure, test a credible rival cause, narrow the probe, consult

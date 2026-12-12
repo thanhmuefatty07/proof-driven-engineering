@@ -9,49 +9,45 @@ bottleneck or trade soundness, security, or durability for speed.
 
 ## 1. Top-Down Hardware & Roofline Triage
 
-Before modifying code on a confirmed hot path, classify where CPU cycles and
-memory transactions actually go using Ahmad Yasin's **Top-Down Microarchitecture
-Analysis (TMAM)** alongside Gregg's USE/RED and Williams's Roofline Model:
+Start with end-to-end evidence. Choose the diagnostic model that can
+distinguish the likely causes. Use service metrics for queueing, hardware
+counters for a suitable CPU target and Roofline for compute or bandwidth
+bounds. Interpret these probes as hypotheses subject to target validation.
 
 | TMAM Slot | Hardware Counters / Probes | Primary Root Causes | First-Line Countermeasures | Traps to Avoid |
 | --- | --- | --- | --- | --- |
 | **Frontend Bound** | `perf stat --topdown`, `L1-icache-load-misses`, `iTLB-load-misses`, DSB/LSD stalls | Bloated hot loops, cold error/logging code inline, excessive inlining, virtual calls | `#[cold]`/`noinline` cold-path splitting, PGO/BOLT layout, deduplicate hot code, monomorphize hot dispatch | Blindly slapping `inline(always)` everywhere (blows L1 I-cache) |
 | **Bad Speculation** | `branch-misses`, `machine_clears.*`, `perf annotate` | Unpredictable data-dependent branches (20%–80% taken), memory-ordering clears | Branchless `cmov`/masks/lookup tables, partition/sort by predicate, separate hot predictable cases | Making predictable branches (>95%/<5%) branchless (lengthens critical dependency chain) |
-| **Backend: Memory Bound** | `L1-dcache-load-misses`, `LLC-load-misses`, `dTLB-load-misses`, `perf c2c` (HITM), bandwidth counters | AoS cache-line waste, pointer chasing, false sharing, working set > L2/L3, TLB thrash, 4K aliasing | SoA/AoSoA, hot/cold splitting, flat arena indices, 128B false-sharing alignment, huge pages, prefetch, NT stores | Instruction micro-tuning on a memory-bandwidth-bound kernel (zero speedup under Roofline) |
+| **Backend: Memory Bound** | `L1-dcache-load-misses`, `LLC-load-misses`, `dTLB-load-misses`, `perf c2c` (HITM), bandwidth counters | AoS cache-line waste, pointer chasing, false sharing, working set > L2/L3, TLB thrash, 4K aliasing | SoA/AoSoA, hot/cold splitting, flat arena indices, target-specific separation of hot writers, huge pages, prefetch, NT stores | Assuming instruction changes will fix an observed bandwidth limit |
 | **Backend: Core Bound** | Low IPC with low cache/branch misses, `llvm-mca`, disassembly | Long loop-carried dependency chains, port saturation, integer division (`div`), hidden libcalls | Multiple independent accumulators for ILP, SIMD/SWAR, power-of-2 mask / Barrett-Lemire fast div, eliminate hidden libcalls | Ignoring generated assembly/IR when assuming LLVM auto-vectorized or inlined |
 
 Verify whether the hot kernel is **latency-bound** (pointer chasing, cross-core
 bounces), **memory-bandwidth-bound** (streaming large working sets with low
 arithmetic intensity), or **compute-bound** (high arithmetic intensity saturating
-execution ports). Never optimize ALU ops on a bandwidth-bound kernel; compact
-data, eliminate copies, or fuse passes to cut bytes transferred instead.
+execution ports). Recheck the limiting resource after any material change.
 
 ## 2. Data-Oriented Layout, Cache Hierarchy & NUMA Physics
 
-Hardware memory latency spans two orders of magnitude (L1 ~1 ns, L2 ~3–5 ns,
-L3 ~10–20 ns, cross-core HITM ~40–100+ ns, local DRAM ~60–100 ns, remote NUMA
-DRAM ~120–300+ ns). Design data structures around cache lines first:
+Use actual hardware and measured access patterns. Compare scan locality,
+update cost, working set, ownership and ABI compatibility.
 
-- **SoA / AoSoA over AoS for scans & filters:** Never stream 80–256B structs
-  when a hot loop touches 8–16B per element. Split hot numeric columns into
-  contiguous arrays (`SoA`) or fixed-width cache-line blocks (`AoSoA`) so every
-  fetched 64B cache line carries 100% hot payload and feeds contiguous SIMD loads.
+- **SoA / AoSoA for selective scans:** If a loop reads a small fraction of
+  each record, compare separate columns or blocked columns with the current
+  layout. Include conversion and mixed-field lookups in the workload.
 - **Hot/Cold Struct Splitting & Alignment Packing:** Move cold metadata (`String`,
   audit fields, error details) to cold side-tables or arena handles. Order struct
-  fields by descending alignment (`u64`/`i64` -> `u32` -> `u16` -> `u8`) to
-  eliminate silent padding waste; enforce tight sizes with compile-time
-  `assert!(size_of::<T>() == ...)` / `static_assert`.
+  fields by alignment only where the language and ABI permit it. Inspect the
+  resulting layout and verify any public size or offset requirements.
 - **Eliminate Pointer Chasing:** Replace linked lists, red-black trees, boxed
   trait objects, and per-node heap allocations with contiguous flat arrays,
   arena-indexed 32-bit handles (halving pointer footprint vs 64-bit pointers),
   open-addressing / SwissTable / Robin Hood hash tables, B-trees / B+trees sized
   to cache lines, or CSR/CSC compressed sparse layouts.
-- **False-Sharing Elimination (`128B` Coherency Boundary):** Isolate independently
-  mutated cross-core atomics, producer/consumer indices, and reader-polled vs
-  writer-mutated hot slots with `#[repr(align(128))]` / `alignas(128)`. 128-byte
-  isolation covers both 64B x86-64 lines with Intel adjacent-line spatial
-  prefetcher pairs and native 128B ARM64/Apple Silicon cache lines. Verify zero
-  unexpected cross-core HITM contention with `perf c2c` where available.
+- **False sharing:** Separate independently written hot fields when contention
+  evidence warrants it. Compare the platform's alignment with alternatives,
+  including 128 bytes on relevant targets. Check layout, footprint, topology,
+  scaling and cache-to-cache traffic. Padding cannot resolve true sharing or
+  establish sound synchronization.
 - **Conflict Misses, 4K Aliasing & TLB Pressure:** Avoid power-of-2 matrix/ring
   strides that thrash identical cache sets or trigger 4K store-to-load aliasing
   stalls. When working sets exceed L1/L2 dTLB reach, measure 2MB/1GB explicit
@@ -66,24 +62,20 @@ DRAM ~120–300+ ns). Design data structures around cache lines first:
   (`movnt*` / `_mm_stream_*`) ONLY for write-only output buffers exceeding L3
   cache to bypass Read-For-Ownership (RFO) cache pollution; follow with `sfence`
   when required by ordering rules.
-- **NUMA First-Touch & Core Placement:** Allocate, zero, and prefault
-  (`mlockall` + page-touch) hot arenas, rings, and tables **on the pinned owning
-  thread/NUMA node** (OS first-touch page placement), not on an arbitrary startup
-  thread. Pin latency-critical threads to isolated physical cores (`isolcpus` /
-  `nohz_full` / affinity masks) on the same NUMA socket without SMT sibling
-  contention where deployment permits.
+- **NUMA and placement:** On supported systems compare local first-touch
+  initialization and thread placement against the deployment default. Inspect
+  actual placement, migration and loads. Account for memory limits, scheduler
+  policy and other workloads. Do not change global scheduling policy to test a hunch.
 
-## 3. Zero-Allocation, Zero-Copy & Deterministic Memory
+## 3. Allocation, copying and memory bounds
 
-- **Zero Heap Allocation & Hidden Refcount Traffic on Hot Paths:** No
-  `malloc`/`new`/`Box`/`String`/`Vec` growth, `format!`, GC object churn, or
-  atomic refcount copies (`Arc::clone`, `std::shared_ptr` pass-by-value) inside
-  hot loops; borrow `&T` or split field borrows instead. Pre-allocate bounded
-  working sets upfront (static allocation: deterministic upper memory bound,
-  zero mid-flight OOM or allocator-lock tail spikes).
+- **Heap allocation and refcounts:** Profile allocator costs, buffer growth,
+  formatting, GC and atomic reference counts. Where material, compare bounded
+  preallocation and borrowing against allocation on demand. Validate ownership,
+  peak footprint, exhaustion handling and tail effects under the real load.
 - **Lifetime-Matched Custom Allocators:**
   - *Arena / Bump / Region:* O(1) pointer bump, O(1) bulk reset per request/batch/frame.
-  - *Slab / Pool / Intrusive Freelist:* O(1) fixed-size alloc/free, zero fragmentation.
+  - *Slab / Pool / Intrusive Freelist:* check allocation cost, internal fragmentation and exhaustion.
   - *Small Buffer Optimization (SBO / SSO):* Inline stack storage for common small payloads.
   - When general heap allocation cannot be eliminated, keep allocations thread-local
     and compare `jemalloc`/`mimalloc`/`tcmalloc` empirically on the real workload.
@@ -94,25 +86,16 @@ DRAM ~120–300+ ns). Design data structures around cache lines first:
   bit-packing, prefix/delta/dictionary/RLE columnar encodings, string/symbol
   interning (dense integer IDs on the hot path, strings strictly on the cold
   control path), and SWAR (SIMD Within A Register) for delimiter/ASCII scans.
-- **Managed & Interpreted Runtimes (Python, JVM, Go, JS/TS, .NET):** Enforce
-  escape-analysis stack promotion (`go build -gcflags='-m'`, JVM escape checks),
-  avoid boxing/closures/megamorphic inline caches in hot loops, batch work across
-  FFI boundaries into vectorized native kernels (NumPy/Arrow/C/Rust) accounting
-  for marshaling overhead, and never block async event loops or hold the GIL
-  across heavy compute/sync I/O.
+- **Managed and interpreted runtimes:** Inspect allocation and escape data,
+  GC pauses and event-loop blocking. Consider batching across FFI when saved
+  work exceeds transfer and marshaling costs. Respect runtime ownership rules.
 
-## 4. Lock-Free Concurrency, Memory Models & Shared-Nothing Scaling
+## 4. Concurrency, memory models and scaling
 
-Eliminate contention architecturally before micro-tuning locks:
-
-1. **Synchronization Cost Ladder (Pick the Cheapest Sound Primitive):**
-   `Thread-local / Shared-Nothing (Thread-per-Core, Single-Writer)` ->
-   `Immutable / Epoch-Published Snapshot` ->
-   `Boehm UB-Free Atomic SeqLock (single-writer, bounded reader retries)` ->
-   `Cache-Padded SPSC Ring (local shadow head/tail, batched commits)` ->
-   `Bounded Vyukov MPSC/MPMC Ring` ->
-   `Sharded / Striped Locks (watch Zipfian hot-key collapse!)` ->
-   `RWLock / RCU` -> `Coarse Mutex (cold paths only)`.
+1. **Compare designs under the same workload.** Start with a simple synchronized
+   reference. Consider lock sharding, snapshots, single-writer partitions,
+   bounded channels or lock-free structures based on contention, progress and
+   ownership. No universal speed ranking applies. Verify cancellation and cleanup.
 2. **Thread-Per-Core & Single-Writer Architecture:** Partition mutable state by
    shard/core so each partition has exactly one writer (zero lock/CAS contention,
    warm L1/L2 cache). Connect cores with bounded cache-padded SPSC rings using
@@ -122,25 +105,19 @@ Eliminate contention architecturally before micro-tuning locks:
    or violate tail latency). Keep cross-thread flags (e.g., `shutdown`) off the
    per-item hot path whenever possible (check on full/empty/batch boundaries).
 3. **Formal Memory-Model Discipline (Boehm & Adve, PLDI 2008):**
-   - There are **no "benign" data races** in C/C++/Rust: every concurrent
-     unsynchronized access where at least one is a write is immediate UB.
-   - Document and prove the exact **`synchronizes-with` / `happens-before` edge**
-     for every atomic operation.
-   - Use `Relaxed` ONLY for single-owner loads, independent telemetry counters,
-     or payloads bracketed by verified `Acquire`/`Release` fences (e.g., Boehm
-     atomic SeqLock where ALL payload fields are `Atomic*`, never plain non-atomic
-     reads!). Never use bare `Relaxed` to publish or reclaim buffer slots.
-   - Use `Acquire`/`Release` pairs for publication and slot reclamation; reserve
-     `SeqCst` for algorithms genuinely requiring a single global modification
-     order (on ARM64/RISC-V, `SeqCst` emits costly full barriers).
+   - Distinguish an atomic operation from synchronization of the payload.
+     Establish the required happens-before edges for conflicting non-atomic
+     accesses. Relaxed atomic counters can be sound without publishing data.
+     For a ring, show which release each acquire observes for both publication
+     and slot reuse. Check initialization, wraparound, teardown and reclamation.
+     For a sequence lock prove payload accesses are legal even on failed reads.
+     Retrying cannot repair a data race. Justify orderings using the language
+     model and relevant libraries before tuning fences.
    - Encode single-producer / single-consumer / single-writer exclusivity in the
      type system (`&mut self`, `!Sync`, `!Clone`, `UnsafeCell<MaybeUninit<T>>`,
      panic-safe `Drop` commit guards) so safe callers cannot trigger UB.
-   - **x86-64 TSO vs ARM64/RISC-V Weak Memory Trap:** Passing all unit tests on
-     x86-64 CI proves NOTHING about weak-memory ordering. Missing `Acquire`/`Release`
-     barriers pass x86-64 TSO and silently corrupt state on ARM64/RISC-V or after
-     LLVM instruction reordering. Verify via Loom / CDSChecker / GenMC / TSan /
-     ARM64 stress tests, or mark weak-memory correctness `NOT VERIFIED`.
+   - Passing x86-64 tests cannot establish portability. Combine reasoning,
+     model checking and relevant architecture tests. State coverage and limits.
 4. **Reclamation, Progress & Bounded Backpressure:**
    - Guard lock-free linked/dynamic structures against ABA and use-after-free
      via version-tagged pointers, Epoch-Based Reclamation (EBR), Hazard Pointers,
@@ -168,14 +145,11 @@ Eliminate contention architecturally before micro-tuning locks:
   and dynamic dispatch.
 - **Instruction-Level Parallelism (ILP) & Strength Reduction:** Break loop-carried
   dependency chains using 2–4 independent accumulators matched to target ALU/FMA
-  latency × throughput. Replace runtime modulo/division (`% N`) on hot paths with
-  compile-time power-of-two bitmasks (`idx & (N - 1)`) or Barrett/Lemire
-  multiply-shift reciprocals.
-- **Branch Prediction vs Branchless Trade-Off:** Keep predictable branches
-  (<5% or >95% taken) as branches (splitting cold error paths with `#[cold]` /
-  `unlikely`). Convert unpredictable data-dependent branches (20%–80%) to
-  branchless `cmov`/bitmasks/SIMD blends ONLY when verified to reduce total cycles
-  (not merely `branch-misses` while regressing IPC via long data dependencies).
+  latency and throughput only if reassociation preserves the numeric contract.
+  Replace unsigned remainder with a mask only for a positive power-of-two
+  divisor and equivalent semantics. Inspect compiler output first.
+- **Branch prediction:** Compare branches and predication on the measured
+  input distribution. Taken frequency alone does not measure predictability.
 - **Explicit SIMD & Portability Contract (SSE4.2 / AVX2 / AVX-512 / NEON / SVE):**
   - Gate target-specific SIMD behind runtime feature detection (`is_x86_feature_detected!`,
     CPUID/HWCAP dispatch table, `ifunc`) with a verified scalar fallback.
@@ -184,7 +158,7 @@ Eliminate contention architecturally before micro-tuning locks:
   - Benchmark whole-application throughput when enabling AVX-512/heavy AVX2 to
     detect CPU frequency downclocking penalties.
   - Handle vector tails cleanly (masked ops, scalar epilogue, or proven-in-bounds
-    overlapping tail load) — NEVER read past a buffer end across a 4KB page boundary.
+    overlapping tail load). Stay in bounds even on the same memory page.
 
 ## 6. High-Performance I/O, Syscalls & Honest Durability
 
@@ -228,25 +202,23 @@ Eliminate contention architecturally before micro-tuning locks:
   `codegen-units=1`, and approved fleet ISA targets against an identical baseline;
   record build-time, binary-size, and startup-time costs alongside runtime gain.
 - **Zero-UB Strict Contract:**
-  - Never cast unaligned byte pointers (`*(ptr as *const u64)` is immediate UB);
-    use `from_le_bytes` / `from_be_bytes` / `memcpy`, which compile to a single
-    unaligned load instruction with explicit wire endianness and zero UB.
+  - Verify range, alignment, lifetime and byte order before loading. Use checked
+    slices and explicit endian conversion, or a valid unaligned load with all
+    remaining preconditions proven. Verify code generation on the actual target.
   - Respect strict aliasing / Stacked & Tree Borrows (`UnsafeCell` for interior
     mutability behind shared references), explicit integer overflow semantics
     (checked/widened/saturating/wrapping per contract — never silent wraparound
     on financial/size/offset math), and strict bounds checks on all external inputs.
 
-## 8. Anti-Illusion Benchmarking & Statistical Proof
+## 8. Measurement limits
 
 Follow Mytkowicz et al. (ASPLOS 2009), Gil Tene (Coordinated Omission), and
 Neil Gunther's Universal Scalability Law (USL):
 
 - **Control & Record Environment Bias:** Pin benchmark threads to distinct
-  isolated physical cores on one NUMA node; record git SHA, compiler/runtime
-  version, exact build flags (identical between baseline and candidate unless the
-  flag itself is the tested variable), CPU model, governor/turbo state, memory
-  layout/ASLR sensitivity, dataset size, key distribution (uniform + realistic
-  Zipfian skew + 100% hot-key worst case), and RNG seed.
+  isolated physical cores only if that matches the workload and is permitted.
+  Record revision, runtime, flags, hardware, scheduling and thermal conditions,
+  workload mix and seeds. Check sensitivity to placement and order.
 - **Zero Measurement Illusions:**
   - Assert **bit-exact / contract-equivalent output** between baseline and
     candidate before timing; route outputs through `std::hint::black_box` /
@@ -257,35 +229,28 @@ Neil Gunther's Universal Scalability Law (USL):
     invariant-TSC cost.
   - Use **identical workload sizes** for baseline and candidate; separate cold-cache
     and warm-cache phases; discard warmup before recording samples.
-- **Open-Loop Tail Latency (Zero Coordinated Omission):** Never report p99/p99.9
-  from a closed-loop tight loop or from `elapsed / N` division. Pace arrivals on
-  a fixed open-loop schedule (`t_sched = t_start + i * interval`), measure
-  end-to-end latency from `t_sched` (not post-backpressure `t_enqueue`) into
-  pre-allocated zero-alloc histograms, and always report **offered rate**,
-  **achieved rate**, **drop/backpressure counts**, and `p50/p95/p99/p99.9/max`.
-- **Statistical Decision Gate:** Run repeated **interleaved A-B-A-B trials**
-  (`N >= 7` paired samples for consequential claims; minimum 3 for quick local
-  probes). Report sample count, median, IQR/MAD, and nonparametric confidence
-  intervals (bootstrap 95% CI + Cliff's delta / Mann-Whitney U). Optionally run
-  [compare_bench.py](../scripts/compare_bench.py) on recorded sample JSON:
-  ```sh
-  python /path/to/skill/scripts/compare_bench.py /path/to/local/bench.json
-  ```
-  Reject any "speedup" whose 95% CI crosses `1.0` or sits inside the observed
-  noise floor.
-- **Multi-Core Scalability Proof (Amdahl & Gunther USL):** For concurrent systems,
+- **Tail latency:** Match the arrival model. For independent arrivals use
+  scheduled times and measure from intended arrival through completion.
+  Closed-loop clients answer a different question. Report the model, offered
+  and achieved rates, pauses, errors, timeouts, drops and sample support for
+  each percentile. An average cannot establish p99.
+- **Decision:** Predeclare the primary metric, meaningful change and guardrails.
+  Randomize or counterbalance order and preserve genuine pairs. Report run count,
+  variability and uncertainty. Avoid treating many requests in one run as
+  independent runs. Use [compare_bench.py](../scripts/compare_bench.py) only for
+  applicable recorded samples. A passing threshold cannot establish equivalent
+  work, independent sampling, absence of drift or an end-to-end improvement.
+- **Multi-Core Scalability Check (Amdahl & Gunther USL):** For concurrent systems,
   sweep core counts (`1, 2, 4, ...`) to verify throughput scaling and detect
   retrograde scaling caused by coherency (`beta`) or serialization (`alpha`).
 
 ## 9. Differential Oracles, Sanitizers & Deterministic Verification
 
-- **Mandatory Scalar Reference Differential Oracle:** Pair every SIMD, branchless,
-  SWAR, lock-free, custom-index, or zero-copy implementation with a simple,
-  obviously-correct scalar reference oracle. Fuzz/property-test equivalence across:
-  lengths `0, 1, 2, ..., W-1, W, W+1` (vector width `W`), unaligned offsets
-  `+1..+63`, page boundaries (`4095, 4096, 4097`), numeric extrema (`INT_MIN`,
-  `INT_MAX`, `u32::MAX`, `u64::MAX`, `NaN`, `-0.0`, `Inf`), duplicates,
-  out-of-order sequences, and adversarial skew.
+- **Independent oracle:** Check SIMD and numeric paths against a simple scalar
+  reference with defined rounding and overflow. Select cases around actual
+  vector widths, alignment, tail lengths, numeric extrema and skew. For
+  concurrent or zero-copy changes check histories, ownership, ordering,
+  reclamation and progress separately. Value equality cannot establish safety.
 - **Systems Verification Toolchain Gate:** Run the applicable tools available in
   the environment and explicitly mark unavailable tools `NOT VERIFIED - reason`:
   - Memory/UB safety: `Miri` (Stacked/Tree Borrows, provenance, leaks), `ASan`,
@@ -297,17 +262,14 @@ Neil Gunther's Universal Scalability Law (USL):
     and Deterministic Simulation Testing (DST) with injected partial I/O, crashes,
     full-ring backpressure, and panics inside callbacks.
 
-## 10. Extreme Systems Rationalization Counters
+## 10. Challenge the result
 
-| Rationalization / Red Flag | Reality & Required Action |
-| --- | --- |
-| "All unit tests pass on x86-64 CI, so our lock-free code is sound." | x86-64 TSO masks missing `Acquire`/`Release` barriers and unaligned/aliasing UB; verify with Miri + Loom/TSan + ARM64 or report `NOT VERIFIED`. |
-| "Keep Mutex/HashMap/dyn Fn for readability; don't over-engineer." | When the workload violates latency/throughput budgets, measured feasibility outranks brevity; benchmark naive baseline as falsifier, then build the fastest sound design. |
-| "Our microbenchmark shows 12x speedup and p99 = 110ns from `elapsed / N`." | Unconsumed outputs (DCE), single unpinned runs, mismatched workloads, and closed-loop averages are illusions; require black-box equivalence, open-loop `t_sched` histograms, and interleaved statistical CI. |
-| "Just add `-C target-cpu=native` and cast `*const u64` for zero overhead." | Causes `SIGILL` fleet crashes and immediate alignment/endianness UB; use `from_le_bytes`/`memcpy` + runtime CPUID dispatch with scalar fallback. |
-| "Use `i128::checked_mul` / bounds checks everywhere on the hot loop just in case." | Audit generated assembly/IR for hidden runtime libcalls (`__muloti4`) and unhoisted checks; prove mathematical/slice bounds at loop entry so safety costs zero hot-path cycles. |
-| "Optimize instructions first; we can fix memory layout later." | On a memory-bandwidth or cache-miss-bound kernel (TMAM/Roofline), instruction tuning yields ~0% gain; fix data layout, allocations, and false sharing first. |
-| "Drop `fsync` or silently drop full-ring events to hit the throughput target." | Dropped work or broken durability/security is contract corruption, not speedup; preserve Complete Mediation, durability, and explicit lossless/counted backpressure. |
+Before recommending a change, check whether the same work completed with the
+same safety, loss, ordering and durability guarantees. Look for omitted setup,
+unconsumed results, compiler elimination, target-only instructions, hidden
+allocations, remaining contention or shifted cost to another stage. Keep
+the simpler design if the observed difference is inconclusive. Recheck the
+end-to-end path and report untested architectures explicitly.
 
 ## Primary references
 

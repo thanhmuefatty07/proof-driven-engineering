@@ -1,6 +1,6 @@
 interface:
   display_name: "Proof-Driven Engineering"
-  short_description: "Extreme systems performance and proof-driven engineering"
-  default_prompt: "Use $proof-driven-engineering to achieve the requested outcome with extreme systems performance, mechanical sympathy, adversarial security checks, and verified acceptance evidence."
+  short_description: "Route engineering tasks and verify each requested result"
+  default_prompt: "Use $proof-driven-engineering to capture the request, select workflows by outcome and risk, and verify each deliverable against current evidence."
 policy:
   allow_implicit_invocation: true

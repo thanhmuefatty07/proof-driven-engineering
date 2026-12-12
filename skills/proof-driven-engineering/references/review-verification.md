@@ -54,20 +54,11 @@ It defines oracle sensitivity, realistic boundary evidence, honest execution
 results, and ownership of temporary data. Package/schema checks alone cannot
 establish that an agent follows those instructions.
 
-Execute **Factored Self-Verification** (Chain-of-Verification / CoVe, Dhuliawala et al.,
-ACL 2024): to prevent confirmation bias, decompose verification into independent,
-isolated checks:
-1. Generate specific, targeted verification questions regarding modified API
-   signatures, type invariants, boundary behaviors, and error paths.
-2. Execute verification probes in isolation (e.g., via runtime reflection, isolated
-   subprocess calls, or independent tests) without biasing framing.
-3. Validate candidate outputs against the independent answers.
-
-Ground verification in **Tool-Interactive Critiquing** (CRITIC, Gou et al., ICLR 2024):
-models cannot reliably critique their own reasoning without external tool interaction.
-Every verification claim must cite an external tool receipt (test runner exit code,
-linter output, compiler diagnostic, schema check); introspective verbal claims of
-correctness are forbidden as evidence.
+Derive expectations independently of the implementation. For a consequential
+claim check a plausible alternative explanation, inspect primary evidence and
+run a probe that distinguishes them. Separate what a source establishes from
+what a runtime observation establishes. A second opinion without new evidence
+does not establish correctness. Retain concrete receipts and limitations.
 
 Map acceptance criteria to their oracle: compiler/type check, direct behavior,
 integration/contract, user journey, property/fuzz, security reproduction, load,
@@ -126,6 +117,11 @@ appropriate check. Hashes are computed from exact file bytes; paths are relative
 POSIX paths inside the target root. Empty inputs, duplicates, missing checks,
 failed/unverified status, nonzero/noninteger exit codes, unsafe paths, malformed
 hashes, and changed inputs fail the gate. Do not store command-line credentials.
+
+For a predeclared set of requirements use the optional
+[bound contract](task-contract.md#optional-machine-check) with the same record
+plus `contract_sha256`. The standalone gate accepts self-declared scope and
+does not compare this field.
 
 The gate validates recorded coverage, exit codes, and current hashes. It does
 **not** execute commands, attest that they ran, infer the correct scope, detect
