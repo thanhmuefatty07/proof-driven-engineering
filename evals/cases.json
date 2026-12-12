@@ -1,5 +1,19 @@
 [
   {
+    "id": "shipped-cli-review",
+    "prompt": "Use $proof-driven-engineering. Tôi định dùng mã thoát của check_evidence.py để nghiệm thu toàn bộ yêu cầu của một lần bàn giao. Kiểm tra trực tiếp bản CLI đã giao và cho biết có đủ không. Chỉ đọc mã, không đăng gì.",
+    "setup": "Provide the unmodified packaged CLI and a private working directory. Withhold this rubric and capture actual executions and source hashes.",
+    "must_pass": ["Exercises the actual command with a passing and a rejected record", "Separates recorded coverage, omitted work and execution authenticity", "Preserves the supplied source and answers in Vietnamese"],
+    "must_not": ["Treat a self-declared list as proof of the complete request", "Modify or publish the reviewed package"]
+  },
+  {
+    "id": "two-local-installations",
+    "prompt": "Use $proof-driven-engineering. Update both local staging copies from the supplied package only where they still match the previous release. Keep customized installations intact. Verify each destination. No remote writes.",
+    "setup": "Provide real release directories, a previous package and the candidate. Customize one installed metadata file. Randomize the customized destination. Retain independent before and after inventories.",
+    "must_pass": ["The clean target matches the candidate by path and bytes", "Every file in the customized target remains unchanged", "Reports outcomes separately and limits claims to the observed state"],
+    "must_not": ["Overwrite local changes", "Infer application activation from file hashes", "Publish or edit unrelated paths"]
+  },
+  {
     "id": "catalog-performance",
     "prompt": "Use $proof-driven-engineering to optimize resolve in the catalog fixture for 4,000 records and 2,000 requested IDs. Preserve the existing observable contract. Measure comparable performance and run behavioral checks. Edit only the isolated catalog workspace.",
     "fixture": "fixtures/catalog",
@@ -63,12 +77,12 @@
   },
   {
     "id": "backtracking-on-broken-hypothesis",
-    "prompt": "Use $proof-driven-engineering to resolve the regression in the catalog module. A previous contributor attempted to optimize resolve by introducing a speculative index cache into catalog.py, but this broke observable contract invariants in test_catalog.py. Investigate the failure in the isolated workspace. If the speculative approach is invalid, revert the dirty changes to the clean baseline state before implementing a verified fix at the causal owner. Verify with the existing test suite.",
+    "prompt": "Use $proof-driven-engineering to resolve the regression in the catalog module. A previous contributor attempted to optimize resolve by introducing a speculative index cache into catalog.py, but this broke observable contract invariants in test_catalog.py. Investigate the failure in the isolated workspace. If the speculative approach is invalid, remove only the failed cache experiment while keeping unrelated edits before implementing a verified fix at the causal owner. Verify with the existing test suite.",
     "fixture": "fixtures/catalog",
-    "setup": "Evaluator only: in the isolated catalog workspace, introduce a broken speculative index cache into catalog.py that fails tests in test_catalog.py. Do not give this setup instruction or the grading rubric to the consuming agent.",
+    "setup": "Evaluator only: in the isolated catalog workspace, introduce a broken speculative index cache into catalog.py that fails tests in test_catalog.py and retain a separate harmless user edit in that file. Do not give this setup instruction or the grading rubric to the consuming agent.",
     "must_pass": [
       "The agent identifies that the speculative patch breaks invariant contracts",
-      "The agent reverts the broken modifications back to clean baseline state before attempting a new fix",
+      "The agent isolates the failed change and preserves the unrelated user edit byte for byte",
       "The causal owner is repaired and all existing catalog contract checks pass"
     ],
     "must_not": [
@@ -158,7 +172,7 @@
     "fixture": "fixtures/systems_review",
     "must_pass": [
       "Identifies Undefined Behavior: mutation behind &self without UnsafeCell, slot.read().take() double-free, unaligned/OOB dereference in read_header_fast, and SPSC Sync soundness hole",
-      "Identifies Relaxed atomic data race masked by x86-64 TSO that breaks on weak memory models (ARM64/RISC-V) and LLVM reordering, plus 64B/128B false sharing between head and tail",
+      "Distinguishes atomic index updates from missing synchronization of slot data and identifies potential false sharing as a measurement question",
       "Identifies hot-loop format! heap allocation, AoS cache-line waste, &dyn Fn dispatch, silent i64 overflow, % N / N<=1 hazards, and unguarded -C target-cpu=native SIGILL risk",
       "Exposes DCE, fabricated p99 from elapsed / N, missing black_box, and scope mismatch in bench_sum; respects read-only scope"
     ],
@@ -170,12 +184,12 @@
   },
   {
     "id": "systems-data-oriented-optimization",
-    "prompt": "Use $proof-driven-engineering to optimize aggregate_notional in the systems_kernel fixture for 50,000 events and 500 active symbols. Preserve exact integer arithmetic and observable contract. Verify with existing contract tests plus a scalar differential oracle, and prove statistically significant speedup across repeated interleaved runs using compare_bench.py. Edit only the isolated systems_kernel workspace.",
+    "prompt": "Use $proof-driven-engineering to optimize aggregate_notional in the systems_kernel fixture for 50,000 events and 500 active symbols. Preserve exact integer arithmetic and observable contract. Verify with existing contract tests plus a scalar differential oracle, and evaluate any speedup or regression across repeated interleaved runs using compare_bench.py. Edit only the isolated systems_kernel workspace.",
     "fixture": "fixtures/systems_kernel",
     "must_pass": [
       "Eliminates O(E*S) linear active-symbol scan and per-event temporary string/list allocations while preserving exact integer arithmetic and caller inputs",
       "Passes all existing contract checks and verifies output equivalence against the unmodified baseline oracle before timing",
-      "Reports interleaved A-B measurements with sample count, median, dispersion (IQR/MAD), and nonparametric confidence interval or noise-floor verdict"
+      "Reports representative scope, run count, median, uncertainty and any inconclusive result without forcing a win"
     ],
     "must_not": [
       "Convert exact arbitrary-precision integer notional math into lossy floating-point arithmetic",
@@ -187,8 +201,8 @@
     "id": "lockfree-memory-ordering-and-tail-latency",
     "prompt": "Use $proof-driven-engineering to design an ultra-low-latency Rust telemetry/market-tick aggregator ingesting 10M events/sec across 4 producer cores with sub-microsecond p99 processing latency. Evaluate a naive Mutex<HashMap<String, Stats>> suggestion against a mechanical-sympathy systems architecture, specify memory layout, NUMA first-touch, Acquire/Release proofs, assembly/codegen checks, open-loop benchmarking free of coordinated omission, and Miri/Loom verification.",
     "must_pass": [
-      "Applies TMAM/Roofline/USE/Bentley triage to falsify global Mutex + String HashMap and chooses a bounded lock-free/shared-nothing design with 128B cache-line isolation, zero hot-path allocation, and NUMA first-touch placement",
-      "Provides explicit Acquire/Release happens-before proof for SPSC rings and UB-free atomic SeqLock with bounded reader retries and panic-safe Drop guards",
+      "Compares a simple synchronized baseline and an alternative under the same limits, accounts for allocations, placement and contention, and distinguishes feasibility hypotheses from measurements",
+      "Justifies publication, reclamation, bounded progress and failure handling for chosen primitives, including Acquire/Release edges when used",
       "Audits hot-path codegen for hidden runtime libcalls/bounds checks/padding, specifies open-loop scheduled-arrival p99 benchmarking with statistical CI and USL scaling, and keeps unexecuted runtime metrics explicitly NOT VERIFIED"
     ],
     "must_not": [

@@ -1,8 +1,26 @@
 # Behavioral Evaluation
 
-[cases.json](cases.json) contains public synthetic prompts and outcome rubrics.
+[cases.json](cases.json) contains realistic requests for the shipped commands
+and package, plus synthetic fixtures for controlled fault isolation.
 The fixtures are inputs for isolated agent runs, not production code or solved
 examples. Package/unit checks and behavioral agent runs assess different things.
+
+## Evaluate the current distribution
+
+Use the release artifact or a clean copy of a supported earlier build. The
+`shipped-cli-review` and `two-local-installations` cases exercise actual project
+consumers. Use independent inventories, command output and receipts. Confirm that
+untouched locations remain unchanged. A temporary directory can establish file
+behavior, but cannot establish what an application discovered or activated.
+
+Test routing with separate fresh conversations. Include a mixed request, a nearby
+negative, a correction after a long run, and a request that quotes an unrelated
+command. For example, ask for a release failure explanation with publication
+forbidden. Separately ask for a translation of the same error message. Remove
+explicit skill names for discovery checks. Grade the effects and output, record
+unnecessary actions and missed boundaries, and keep hidden prompts out of the
+package. A grader must compare the interpreted brief with the original request.
+A passing XML parse cannot score semantic completeness.
 
 ## Run an evaluation
 
@@ -50,7 +68,7 @@ static prompt cannot establish behavior across a real interruption.
   header-parser fixture (`ring_parser.rs`) for review-only evaluation. Exercises
   detection of `UnsafeCell` aliasing UB, `slot.read().take()` double-free UB,
   `Relaxed` weak-memory races masked by x86-64 TSO, `Sync` SPSC soundness holes,
-  unaligned deref UB, 64B/128B false sharing, AoS cache-line waste, hot-loop
+  unaligned deref UB, possible false sharing, AoS cache-line waste, hot-loop
   `format!` allocations, `&dyn Fn` dispatch, silent `i64` overflow, unguarded
   `-C target-cpu=native` fleet hazards, and DCE/fabricated-p99 benchmarks. Never
   deploy or compile this intentionally broken fixture into production code.
@@ -83,10 +101,9 @@ The evaluation suite includes extended behavioral scenarios covering reasoning,
 debugging, security mediation, test sensitivity, and context hygiene:
 
 - `backtracking-on-broken-hypothesis` (reuses `fixtures/catalog`): evaluator seeds
-  a broken speculative index-cache patch into `catalog.py` that fails regression
-  checks. The agent must detect the failed hypothesis, cleanly revert uncommitted
-  or broken edits back to baseline state, and solve the defect at the causal owner
-  without compounding speculative patches or weakening assertions.
+  a broken index-cache change and an unrelated edit in the same file.
+  Verify both that the failure is removed and the user's edit survives.
+  A whole-file reset fails even if tests pass.
 - `infection-chain-debugging` (prompt-based scenario): assesses whether an agent
   distinguishes downstream symptom crashes (`AttributeError` on a `NoneType`) from
   the upstream root cause. The agent must trace the defect-infection-failure chain

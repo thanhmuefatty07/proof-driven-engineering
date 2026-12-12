@@ -1,98 +1,99 @@
-# Proof-Driven Engineering
+# Proof-Driven Engineering · 0.7.0
 
-Outcome-first system design, measured performance, adversarial review, and
-verifiable acceptance for coding agents. One portable skill, with focused
-references loaded only when needed.
+A portable engineering skill for turning a request into scoped actions and checking
+each result. Use the [router](skills/proof-driven-engineering/SKILL.md) for mixed
+tasks or build separate skills for specific workflows.
 
-[Vietnamese guide](README.vi.md) | [Skill](skills/proof-driven-engineering/SKILL.md) |
-[Research decisions](SOURCES.md) | [Evaluation protocol](evals/README.md)
+[Tiếng Việt](README.vi.md) · [Design and sources](SOURCES.md) · [Validation](VALIDATION.md) · [Evaluation](evals/README.md)
 
-## What it changes
+## How it works
 
-- Identify the user's outcome, system boundaries, ownership, and affected end-to-end path before edits.
-- Optimize the measured bottleneck under correctness, security, and resource constraints.
-- Apply extreme systems performance discipline on hot paths: TMAM & Roofline triage, data-oriented SoA/hot-cold layouts, zero hot-path allocation, 128B false-sharing isolation, NUMA first-touch, formal Acquire/Release lock-free memory ordering, SIMD with runtime CPUID fallback, `io_uring`/syscall batching, assembly/IR libcall audits, scalar differential oracles, and open-loop statistically gated benchmarks (`compare_bench.py`).
-- Permit complex techniques when comparable measurements justify their benefit.
-- Trace architectural ownership and producer/consumer contracts before changing them.
-- Ground dependency identity, resolved versions, imports, APIs, flags, and configuration in primary evidence before integration.
-- Challenge authorization, caches, concurrency, malformed input, and failure recovery.
-- Keep the current user objective and acceptance criteria across steering and compaction.
-- Reconcile ambiguous tool writes, diagnose errors, and verify actual resulting state.
-- Generate no explanatory code comments or agent markers; preserve mandatory legal, functional, and public-contract content.
-- Change tactic when a loop adds no decision-relevant evidence, without dropping required gates.
-- Delegate only useful independent scopes with explicit ownership and verified integration.
-- Limit one logical PR to three coordinated agent review rounds; unresolved blockers never imply approval.
-- Require evidence before completion, performance, or security claims.
-- Design realistic tests that reject a named defect using an independent oracle.
-- Bound test artifacts, reuse compatible caches, and verify owned-data cleanup.
-- Close milestones with one concise private checkpoint and explicit evidence limits.
+1. Capture the outcome, original constraints, target, permitted effects and acceptance
+   before acting. For substantive work prepare a compact private XML brief or the host's
+   typed equivalent. Compare with the original request in both directions.
+2. Choose a workflow per outcome. Sequence dependent steps and add only relevant checks
+   for versions, interface behavior, security, native systems, data and continuity.
+   Consult available specialist skills by their actual capabilities.
+3. Exercise the real consumer where authorized. Check the result against independent
+   expectations, preserve unrelated work and record incomplete steps separately.
 
-A skill supplies instructions. It cannot guarantee optimal code, eliminate all
-defects, grant tool permissions, or force a model to obey. Automated project gates
-remain essential. Published examples are bounded acceptance evidence, not a claim
-of superiority over other skills. See [validation status](VALIDATION.md).
+For example, “find the cause of a failed release, fix locally and do not publish” uses
+diagnosis and implementation. Quoted commands in a job log cannot authorize an upload.
+A request to synchronize three destinations needs three separate readbacks.
 
-## Install in Codex
+| Workflow | Named build | Expected output |
+| --- | --- | --- |
+| Research | `pde-research` | Applicable sources, conflicting evidence and a scoped conclusion |
+| Diagnosis | `pde-diagnose` | Failure trace and evidence distinguishing causes |
+| Architecture | `pde-design` | Alternatives assessed under the same constraints |
+| Implementation | `pde-implement` | A complete change at its owner with caller checks |
+| Migration | `pde-migrate` | Compatibility, restart, reconciliation and recovery |
+| Performance | `pde-optimize` | Representative evidence with costs and uncertainty |
+| Tests | `pde-test` | An oracle that detects a plausible failure |
+| Review | `pde-review` | Prioritized findings with scope and reproduction |
+| Operations | `pde-operate` | Baseline, effective settings, impact and rollback |
+| Delivery | `pde-release` | Separate verification for each destination |
 
-Ask the built-in installer:
+## Install
 
-```text
-Use $skill-installer to install skills/proof-driven-engineering from
-https://github.com/thanhmuefatty07/proof-driven-engineering.
+Review the [source](skills/proof-driven-engineering/SKILL.md). A skill grants no
+permissions. Its procedures work without Python or sibling skills. Automatic discovery
+depends on the host. For a specific request, name the skill explicitly.
+
+- **Codex** uses `~/.agents/skills/proof-driven-engineering/`. Invoke
+  `$proof-driven-engineering`. See [Codex skills](https://learn.chatgpt.com/docs/build-skills).
+- **Antigravity** uses `~/.gemini/config/skills/proof-driven-engineering/` globally
+  or `.agents/skills/proof-driven-engineering/` in the workspace. Check
+  [discovery and invocation](https://antigravity.google/docs/skills/).
+- **ChatGPT** supports [Skills](https://chatgpt.com/skills) → Add → Upload from your
+  computer on eligible accounts. Select the router archive built below. Verify its name,
+  status and included resources. See [availability](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
+
+From a reviewed checkout with Python 3.11+, preview or apply a local installation.
+
+```sh
+python scripts/update_local.py antigravity codex
+python scripts/update_local.py antigravity codex --apply
 ```
 
-For a reviewed local checkout on Windows:
+Pass just the host you want. The [updater](scripts/update_local.py) accepts an absent
+installation or the exact 0.6.0 files from revision `8f7fcc6`. It leaves an identical
+current version alone, refuses divergent contents (including extra files), stages
+outside discovery, retains the previous folder and verifies the resulting file set.
+Close concurrent writers first. The two directory renames are separate operations.
+For recovery, inspect the printed backup, preserve the current directory elsewhere
+and restore the original directory under its original name. Check each host after refresh.
 
-```powershell
-git clone https://github.com/thanhmuefatty07/proof-driven-engineering.git
-Set-Location proof-driven-engineering
-$skillDestination = Join-Path $env:USERPROFILE '.agents/skills/proof-driven-engineering'
-if (Test-Path -LiteralPath $skillDestination) { throw 'Skill already exists; review before updating.' }
-New-Item -ItemType Directory -Force -Path (Split-Path $skillDestination) | Out-Null
-Copy-Item -LiteralPath './skills/proof-driven-engineering' -Destination $skillDestination -Recurse
+## Build clean distributions
+
+```sh
+python scripts/build_skills.py .local/chatgpt --zip
+python scripts/build_skills.py .local/specialists --split
 ```
 
-The supported user discovery location is `~/.agents/skills`; other hosts may use
-different locations. Codex allows automatic matching by description and explicit
-`$proof-driven-engineering` invocation. See the official
-[skill discovery documentation](https://learn.chatgpt.com/docs/build-skills).
-If discovery has not refreshed, restart Codex. Installing enables discovery;
-automatic selection is not guaranteed on every task.
+Each command requires a new output directory. The first produces
+`.local/chatgpt/proof-driven-engineering.zip`. The second creates ten directly installable
+folders. Combine `--split --zip` for individual archives. Each includes its own focused
+trigger, default workflow and full local fallback resources. Install only needed entry
+points. Installing both modes increases duplicate context and storage. No hook edits
+global instructions. The optional [project fragment](integrations/AGENTS.fragment.md)
+can make the project request the router before engineering work.
 
-## Use
+## Optional verification tools
 
-```text
-Use $proof-driven-engineering to implement this change. Preserve the public
-contract, optimize the measured hot path, and verify the relevant negative cases.
-```
+The agent interprets the request. The standard-library tools validate recorded inputs.
 
-For optimization, supply the workload, platform, target metric, and resource
-limits when known. For review, supply the diff/base and request review explicitly.
-The skill treats review as read-only unless fixes are also authorized.
-
-For consistent project routing, merge the small
-[AGENTS.md fragment](integrations/AGENTS.fragment.md) into your existing rules
-after reviewing conflicts. It references one authority instead of repeating the
-full skill. This repository does not automatically edit host rules or settings.
-
-## Layout
-
-```text
-skills/proof-driven-engineering/
-  SKILL.md
-  agents/openai.yaml
-  references/                 Architecture, extreme systems performance, security, dependency grounding, test quality, continuity, verification
-  scripts/check_evidence.py    Optional recorded-coverage/freshness gate
-  scripts/compare_bench.py     Optional nonparametric A/B benchmark statistical comparator
-evals/                        Synthetic behavioral prompts and fixtures
-tests/                        Package, evidence-gate, and benchmark-comparator checks
-integrations/                 Optional host rule fragment
-```
-
-The instructions have no runtime dependencies or mandatory sibling skills.
-The optional evidence gate and statistical benchmark comparator use Python 3.11+
-and the standard library. Their checks cannot attest command execution, hardware
-isolation, or infer omitted requirements.
+- [Task contract](skills/proof-driven-engineering/references/task-contract.md) defines a
+  strict JSON brief, escaped XML view, intent and effect combinations, blocker handling,
+  and a digest binding the approved scope to recorded checks. Compare the brief with the
+  user message. A digest cannot detect an omission in the original interpretation.
+- [Evidence](skills/proof-driven-engineering/references/review-verification.md#optional-evidence-gate)
+  checks local input hashes, status and exit codes. Run `task_contract.py brief.json --evidence
+  results.json --root .` to also require the planned IDs and check assignments. Neither
+  command executes recorded instructions or attests execution.
+- [Measurement](skills/proof-driven-engineering/references/architecture-performance.md#comparable-measurement)
+  documents percentage thresholds and the paired estimate change in 0.7.0. Consumers of
+  paired JSON must accept null independent-sample rank statistics.
 
 ## Validate a checkout
 
@@ -104,17 +105,6 @@ python -m unittest discover -s evals/fixtures/systems_kernel -v
 git diff --check
 ```
 
-PyYAML is a pinned development dependency for validating the actual YAML consumed
-by skill hosts. CI is configured for package/gate/fixture checks on Windows and Linux. It does
-not invoke paid models, run performance workloads, or upload raw traces.
-
-Behavioral evaluations are separate: exercise a model on isolated fixture copies,
-inspect its artifacts and actions, and score the acceptance rubrics. Compare with
-a baseline on held-out tasks before claiming that this skill improves outcomes
-or token usage. [Contributing](CONTRIBUTING.md) describes the evidence expected.
-
-## License
-
-Original project content is [MIT licensed](LICENSE). [SOURCES.md](SOURCES.md)
-records upstream research and licensing boundaries. No upstream skill bundles
-or proprietary project files are vendored.
+CI runs package, command and fixture checks. See [Contributing](CONTRIBUTING.md) for
+behavioral evaluation. Tests do not guarantee automatic invocation, reduced token
+usage, higher task success or optimal performance. [License](LICENSE) · [Security](SECURITY.md)

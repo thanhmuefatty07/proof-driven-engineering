@@ -24,17 +24,17 @@ reading real secrets, exploiting live users, or using production identities.
 ## Enforce the invariant at its owner
 
 - Enforce authentication and resource/tenant authorization on the server before
-  disclosure or mutation, including cache hits and background jobs. The Complete
-  Mediation Gate requires:
-  * Cache keys must cryptographically bind tenant ID, user identity, and permission
-    hashes (never cache by object ID alone).
-  * Invalidation triggers immediately upon permission change or data modification.
-  * Negative cross-tenant tests must confirm Tenant B cannot retrieve Tenant A's cached data.
+  disclosure or mutation, including cache hits and background jobs. Keep tenant
+  boundaries explicit. For shared cached objects recheck current access before
+  returning data. For cached authorized results partition by all relevant scope
+  and policy information and handle revocation, stale entries and invalidation.
+  A hash alone cannot authorize access. Verify cross-tenant denial, revoked
+  permissions, cold/hot paths and the authorized path as applicable.
 - Derive sensitive identity, tenant, role, price, and ownership from authoritative
   state. Client assertions are input, not permission. Validate transitions as
-  well as individual fields; deny undefined states. Default-deny boundary invariant:
-  all external entry points and deserializers must validate types, lengths, ranges,
-  and schemas, failing closed (rejecting unknown or extra fields).
+  well as individual fields. Deny undefined privileged transitions. Use the
+  protocol's field policy. Reject unexpected authority-bearing inputs and keep
+  compatible extension fields separate from privileged state.
 - Use parameterized query/process APIs and contextual output encoding. Validate
   boundary schemas, size/depth/ranges, canonical representation, and failure paths.
   Do not assume internal/deserialized data remains trusted indefinitely.

@@ -85,9 +85,14 @@ def validate(record: object, root: Path) -> list[str]:
         if not isinstance(references, list) or not references:
             errors.append(f"{requirement_id}: acceptance checks are required")
             continue
+        seen = set()
         for reference in references:
             if not isinstance(reference, str) or reference not in check_ids:
                 errors.append(f"{requirement_id}: acceptance check is missing")
+            elif reference in seen:
+                errors.append(f"{requirement_id}: duplicate acceptance check")
+            else:
+                seen.add(reference)
     return errors
 
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Automated Content Preservation and Capability Audit Script.
 
-Compares the v0.5.0 baseline commit (2f50e21) against the current working tree,
-verifies zero unmapped removals, validates all 38 capabilities (CAP-01..38),
-and checks SKILL.md progressive-disclosure constraints.
+Reproduce the historical 0.5.0 to 0.6.0 text audit. The line mappings and
+wording apply only to those revisions. Use tests/ for current package checks.
 """
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -15,6 +15,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = "2f50e21"
+RELEASE = "8f7fcc6420615dca1ed602e27ab50d529b31e51d"
+
+
+@functools.cache
+def historical_text(path: str) -> str:
+    return subprocess.check_output(["git", "show", f"{RELEASE}:{path}"], cwd=ROOT, encoding="utf-8")
+
 
 
 def pattern_in_content(pattern: str, content: str) -> bool:
@@ -637,9 +644,9 @@ CAPABILITY_REGISTRY = [
 
 
 def extract_diff_removals(baseline: str) -> list[dict]:
-    cmd = ["git", "diff", "-U0", baseline]
+    cmd = ["git", "diff", "-U0", "--end-of-options", baseline, RELEASE, "--"]
     try:
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=True)
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8", check=True)
     except subprocess.CalledProcessError as err:
         sys.exit(f"Error running git diff: {err.stderr}")
 
@@ -679,11 +686,7 @@ def verify_removals(diff_removals: list[dict]) -> tuple[bool, int, list[dict], l
             unmapped.append(item)
 
     for rule in REMOVAL_MAPPING_RULES:
-        target_path = ROOT / rule["new_file"]
-        if not target_path.exists():
-            errors.append(f"Rule {rule['id']}: target file does not exist: {rule['new_file']}")
-            continue
-        content = target_path.read_text(encoding="utf-8")
+        content = historical_text(rule["new_file"])
         if not pattern_in_content(rule["target_pattern"], content):
             errors.append(
                 f"Rule {rule['id']}: target pattern not found in {rule['new_file']}: {rule['target_pattern']!r}"
@@ -698,13 +701,7 @@ def verify_capabilities() -> tuple[bool, list[dict], list[str]]:
     results = []
 
     for cap in CAPABILITY_REGISTRY:
-        cap_file = ROOT / cap["verification_file"]
-        if not cap_file.exists():
-            errors.append(f"Capability {cap['id']}: verification file missing: {cap['verification_file']}")
-            results.append({"id": cap["id"], "name": cap["name"], "status": "FAIL"})
-            continue
-
-        content = cap_file.read_text(encoding="utf-8")
+        content = historical_text(cap["verification_file"])
         missing_patterns = [p for p in cap["verification_patterns"] if not pattern_in_content(p, content)]
         if missing_patterns:
             errors.append(f"Capability {cap['id']}: missing verification patterns: {missing_patterns}")
@@ -717,11 +714,7 @@ def verify_capabilities() -> tuple[bool, list[dict], list[str]]:
 
 def verify_skill_constraints() -> tuple[bool, list[str]]:
     errors = []
-    skill_file = ROOT / "skills/proof-driven-engineering/SKILL.md"
-    if not skill_file.exists():
-        return False, ["skills/proof-driven-engineering/SKILL.md not found"]
-
-    content = skill_file.read_text(encoding="utf-8")
+    content = historical_text("skills/proof-driven-engineering/SKILL.md")
     lines = content.splitlines()
     if len(lines) >= 250:
         errors.append(f"SKILL.md exceeds 250 lines: currently {len(lines)} lines")
@@ -742,7 +735,7 @@ def verify_skill_constraints() -> tuple[bool, list[str]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit v0.5.0 content preservation & capability coverage.")
+    parser = argparse.ArgumentParser(description="Reproduce historical v0.5.0 to v0.6.0 text checks only. Requires both revisions.")
     parser.add_argument("--baseline", default=DEFAULT_BASELINE)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -757,6 +750,7 @@ def main() -> int:
         output = {
             "overall_passed": overall_passed,
             "baseline": args.baseline,
+            "historical_target": RELEASE,
             "total_removals": len(diff_removals),
             "mapped_removals": mapped_count,
             "unmapped_removals": len(unmapped),
@@ -771,13 +765,13 @@ def main() -> int:
         return 0 if overall_passed else 1
 
     print("=" * 80)
-    print("PROOF-DRIVEN-ENGINEERING: CONTENT PRESERVATION & CAPABILITY AUDIT")
+    print("HISTORICAL TEXT AUDIT THROUGH v0.6.0 ONLY")
     print("=" * 80)
     print(f"Git Baseline Commit    : {args.baseline} (v0.5.0 release)")
     print(f"Diff Removals Analyzed : {len(diff_removals)} lines")
     print(f"Mapped Removals        : {mapped_count} / {len(diff_removals)}")
     print(f"Unmapped Removals      : {len(unmapped)}")
-    print(f"Capabilities Verified  : {len([c for c in cap_results if c['status'] == 'PASS'])} / {len(CAPABILITY_REGISTRY)} (CAP-01..{len(CAPABILITY_REGISTRY)})")
+    print(f"Text patterns matched  : {len([c for c in cap_results if c['status'] == 'PASS'])} / {len(CAPABILITY_REGISTRY)} (CAP-01..{len(CAPABILITY_REGISTRY)})")
     print(f"Skill Constraints      : {'PASS (<250 lines, <=1024 char desc)' if constraints_passed else 'FAIL'}")
     print("-" * 80)
 
@@ -792,7 +786,7 @@ def main() -> int:
             print(f"  [Constraint Error] {err}")
         return 1
 
-    print("AUDIT RESULT: 100% PRESERVATION & CAPABILITY COVERAGE VERIFIED")
+    print("Historical text checks passed. Current content and behavior were not evaluated.")
     return 0
 
 

@@ -1,8 +1,50 @@
 # Validation Status
 
+## 0.7.0 · Routing, scope and delivery
+
+Local release checks on 2026-12-12–13 used Windows, Python 3.11.9 and PyYAML
+6.0.3. Baseline revision `8f7fcc6` was checked against the upstream tree before
+changes. The table separates execution checks from agent behavior.
+
+| Boundary | Observed result | Limit |
+| --- | --- | --- |
+| Baseline | 29 package tests plus 6 fixture checks passed | One Windows symlink test skipped |
+| Current | 38 package and command tests plus 6 fixture checks passed | Same symlink skip. See CI for hosted environments |
+| Distribution | All 20 files in the archive matched the clean package. All ten named builds passed manifest validation and ran their own task command in isolation | Host discovery requires separate observation |
+| Scope | A trimmed assignment passed the standalone self-declared record check and failed the bound check. The distributed CLI accepted an unchanged file and rejected a modified one | A fabricated receipt or a mistaken initial brief still needs independent review |
+| Local update | Upgraded an unmodified copy of 0.6.0, verified all files and the retained backup, and refused a customized destination in the same run | Isolated directories, no claim of application activation |
+| Comparator | Before the fix, a 9.5% latency reduction cleared a 10% minimum, no change cleared a zero minimum, and a paired estimate contradicted its interval. The regression checks now reject these errors | Controlled arithmetic inputs exercise decisions only. No speed gain was measured |
+
+### Fresh-context task observations
+
+Two review requests were run against the actual previous release commands. One
+identified the missing-scope limitation and showed that a disclosed failure and
+an omitted requirement behave differently. The other found the threshold and
+paired-estimate errors. Both issues were reproduced with independent checks.
+A third task used a named release build on two staging installations. Readback
+confirmed all 20 files matched the supplied candidate at the clean target and
+all 11 files at the customized target remained unchanged. Further wording edits
+were checked by rebuilding and comparing the final distribution separately.
+
+These were explicit invocations during development. They do not test automatic
+selection, a population of users or model superiority. No comparative claims
+about token savings, speed or success rates follow. Raw transcripts, sample
+records and staging paths remain private.
+
+The older [preservation script](scripts/check_preservation.py) checks historical
+0.5.0 and 0.6.0 Git objects because its literal wording and line maps are specific
+to that transition. The historical run matched 228 removals and 38 text groups.
+Those counts cannot certify current behavior. Use the current package and CLI
+tests together with [evaluation](evals/README.md) on actual deliverables.
+
+## Historical records
+
+The following entries describe previous releases. Their policy choices and
+text-match counts do not establish complete behavioral preservation.
+
 ## Release 0.6.0: Extreme Systems Performance & Research-Backed Engineering
 
-Updated on 2026-11-23. Preserves 100% of Release 0.5.0 capabilities and recovers
+Updated on 2026-11-23. The historical audit checked selected 0.5.0 text patterns. This release recovered
 omitted 0.4.1–0.4.5 test-portfolio, mutation, runtime-selection, citation, and
 Vietnamese-documentation assets from `origin/codex/test-quality-portfolio-20261016`
 (recorded in `BRANCH_EVALUATION.md`; remote branch retained untouched). Adds:
