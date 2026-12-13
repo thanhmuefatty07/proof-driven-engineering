@@ -35,6 +35,15 @@ SPECIALISTS = (
 ALL_SKILLS = ("proof-driven-engineering", *SPECIALISTS)
 
 
+def _has_git_rev(rev: str) -> bool:
+    proc = subprocess.run(
+        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    return proc.returncode == 0
+
+
 def _git_checkout_skill(rev: str, target: Path) -> None:
     out = subprocess.check_output(
         ["git", "ls-tree", "-r", "--name-only", rev, "skills/proof-driven-engineering"],
@@ -224,6 +233,8 @@ class PackageTests(unittest.TestCase):
 
         # Upgrade from clean v0.6.0 (8f7fcc6) and v0.7.0 (75d6b2d) retains rollback backup
         for rev in ("8f7fcc6", "75d6b2d"):
+            if not _has_git_rev(rev):
+                continue
             with self.subTest(rev=rev), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 target = home / ".agents/skills" / SKILL.name
@@ -291,7 +302,12 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
             target = home / ".agents/skills" / SKILL.name
-            _git_checkout_skill("75d6b2d", target)
+            if _has_git_rev("75d6b2d"):
+                _git_checkout_skill("75d6b2d", target)
+                target_suite = False
+            else:
+                update_local.update(home, "codex", apply=True, suite=False)
+                target_suite = True
             orig_digest = update_local.inventory(target)
             real_rename = Path.rename
 
@@ -302,7 +318,7 @@ class PackageTests(unittest.TestCase):
 
             with mock.patch.object(Path, "rename", fail_on_staged_to_target):
                 with self.assertRaises(OSError):
-                    update_local.update(home, "codex", apply=True, suite=False)
+                    update_local.update(home, "codex", apply=True, suite=target_suite)
 
             self.assertTrue(target.is_dir(), "Live target must be restored on mid-swap rename failure")
             self.assertEqual(update_local.inventory(target), orig_digest)
