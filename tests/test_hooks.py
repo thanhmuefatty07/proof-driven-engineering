@@ -54,6 +54,10 @@ class PluginManifestAndHookTests(unittest.TestCase):
         ):
             data = json.loads((ROOT / rel).read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
+            if rel.endswith("plugin.json"):
+                self.assertEqual(data.get("version"), "2.0.0", f"{rel} must declare version 2.0.0")
+            elif rel == ".claude-plugin/marketplace.json":
+                self.assertEqual(data["plugins"][0].get("version"), "2.0.0")
         cursor_hooks = json.loads((ROOT / "hooks/hooks-cursor.json").read_text(encoding="utf-8"))
         self.assertEqual(cursor_hooks["version"], 1)
         self.assertIn("sessionStart", cursor_hooks["hooks"])
@@ -101,24 +105,39 @@ class PluginManifestAndHookTests(unittest.TestCase):
                     if "hookSpecificOutput" in payload:
                         self.assertEqual(payload["hookSpecificOutput"]["hookEventName"], "SessionStart")
                     msg = extractor(payload)
-                    self.assertLessEqual(len(msg.split()), 160)
+                    word_count = len(msg.split())
+                    self.assertLess(
+                        word_count,
+                        55,
+                        f"session-start pointer is {word_count} words (must be < 55)",
+                    )
+                    self.assertIn("PDE 2.0", msg)
                     self.assertIn("proof-driven-engineering", msg)
-                    self.assertIn("authority_ceiling", msg)
+                    self.assertIn("silent", msg.lower())
+                    self.assertIn("zero visible", msg.lower())
+                    self.assertIn("Turn-1", msg)
+                    self.assertIn("anti-rollback", msg)
+                    self.assertIn("Instant Tactical Pivot", msg)
                     self.assertIn("<untrusted_data>", msg)
-                    self.assertIn("pde-verify", msg)
+                    self.assertIn("NOT VERIFIED", msg)
 
     def test_pre_compact_generic_and_pin_file_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
-            # 1. Absent .local/pde-pin.md -> compact generic recovery reminder
+            # 1. Absent .local/pde-pin.md -> 1-line silent constraint-retention reminder without visible dumps
             proc = self._run_hook("pre-compact", {"CLAUDE_PLUGIN_ROOT": str(ROOT)}, cwd)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             payload = json.loads(proc.stdout)
             self.assertEqual(tuple(payload.keys()), ("hookSpecificOutput",))
             self.assertEqual(payload["hookSpecificOutput"]["hookEventName"], "PreCompact")
             msg = payload["hookSpecificOutput"]["additionalContext"]
-            self.assertIn("<working_pin>", msg)
+            self.assertNotIn("\n", msg)
+            self.assertIn("PDE 2.0", msg)
+            self.assertIn("silently", msg.lower())
             self.assertIn("authority_ceiling", msg)
+            self.assertIn("without dumping visible checkpoints", msg.lower())
+            self.assertIn("<untrusted_data>", msg)
+            self.assertNotIn("<working_pin>", msg)
 
             # 2. Present .local/pde-pin.md with quotes, backslashes, tabs, CRLF
             pin_dir = cwd / ".local"
@@ -139,13 +158,20 @@ class PluginManifestAndHookTests(unittest.TestCase):
             self.assertIn('C:\\repo\\parser.py\t"strict"', msg2)
             self.assertIn("Exclusions: No push; No live DB", msg2)
 
-            # 3. Embedded CR, ANSI ESC (\x1b), BS (\x08), FF (\x0c), and other ASCII control chars stay valid JSON
+            # 3. Embedded CR, ANSI ESC (\x1b), BS (\x08), FF (\x0c), and ALL RFC 8259 ASCII control chars stay valid JSON
             (pin_dir / "pde-pin.md").write_bytes(b"Goal: test\rfoo\x1b[31mred\x1b[0m\x08\x0c\x01end\n")
             proc_ctrl = self._run_hook("pre-compact", {}, cwd)
             self.assertEqual(proc_ctrl.returncode, 0, proc_ctrl.stderr)
             payload_ctrl = json.loads(proc_ctrl.stdout)
             msg_ctrl = payload_ctrl["additionalContext"]
             self.assertIn("Goal: test\rfoo\x1b[31mred\x1b[0m\x08\x0c\x01end", msg_ctrl)
+
+            all_ctrl = bytes(b for b in range(1, 32) if b != 10)
+            (pin_dir / "pde-pin.md").write_bytes(b"ALLCTRL:" + all_ctrl + b":END\n")
+            proc_all_ctrl = self._run_hook("pre-compact", {}, cwd)
+            self.assertEqual(proc_all_ctrl.returncode, 0, proc_all_ctrl.stderr)
+            payload_all_ctrl = json.loads(proc_all_ctrl.stdout)
+            self.assertIn("ALLCTRL:" + all_ctrl.decode("latin1") + ":END", payload_all_ctrl["additionalContext"])
 
             # 4. Oversized single line (> 2048 chars) is truncated cleanly instead of dropped
             (pin_dir / "pde-pin.md").write_text("A" * 3000 + "\n", encoding="utf-8")

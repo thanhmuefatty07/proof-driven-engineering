@@ -1,8 +1,11 @@
+import contextlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -57,15 +60,54 @@ def _git_checkout_skill(rev: str, target: Path) -> None:
         dest.write_bytes(subprocess.check_output(["git", "show", f"{rev}:{line}"], cwd=ROOT))
 
 
+def _install_git_v1_0_0(skills_root: Path, suite: bool) -> None:
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import build_skills
+
+    raw_tar = subprocess.check_output(
+        ["git", "archive", "--format=tar", "f953e49", "skills"],
+        cwd=ROOT,
+    )
+    with tempfile.TemporaryDirectory() as extract_tmp:
+        extract_root = Path(extract_tmp)
+        with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                rel = Path(member.name)
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise ValueError(f"Unexpected archive path: {member.name}")
+                dest = extract_root / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extracted = archive.extractfile(member)
+                assert extracted is not None
+                dest.write_bytes(extracted.read())
+        v1_skills = extract_root / "skills"
+        skills_root.mkdir(parents=True, exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if suite:
+                for name, payload in build_skills.suite_resources(skills_dir=v1_skills).items():
+                    build_skills.export(skills_root, name, payload, archive=False)
+            else:
+                build_skills.export(
+                    skills_root,
+                    build_skills.ROUTER_SKILL,
+                    build_skills.resources(skills_dir=v1_skills),
+                    archive=False,
+                )
+
+
 class PackageTests(unittest.TestCase):
     def test_manifest_can_be_loaded_by_a_skill_consumer(self):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         _, frontmatter, body = text.split("---", 2)
         metadata = yaml.safe_load(frontmatter)
         self.assertEqual(metadata["name"], SKILL.name)
-        self.assertEqual(metadata["metadata"]["version"], "1.0.0")
+        self.assertEqual(metadata["metadata"]["version"], "2.0.0")
         self.assertIsInstance(metadata["description"], str)
-        self.assertTrue(0 < len(metadata["description"]) <= 350)
+        self.assertTrue(0 < len(metadata["description"]) <= 195)
         self.assertTrue(body.strip())
 
     def test_ui_metadata_enables_automatic_discovery(self):
@@ -268,7 +310,111 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(proc2.returncode, 1)
                 self.assertEqual(custom_file.read_bytes(), b"customized pde-verify")
 
-    def test_installer_clean_v1_router_and_suite_roundtrip(self):
+    def test_installer_seamless_upgrade_from_v1_0_0_router_and_suite(self):
+        if not _has_git_rev("f953e49"):
+            self.skipTest("f953e49 not available in shallow clone")
+
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_skills
+        import update_local
+
+        installer = [sys.executable, "-B", str(ROOT / "scripts/update_local.py")]
+
+        # 1. Clean v1.0.0 (f953e49) standalone router -> v2.0.0 standalone router & v2.0.0 --suite
+        for upgrade_suite in (False, True):
+            with self.subTest(from_v1="router", to_suite=upgrade_suite), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                skills_root = home / ".agents/skills"
+                _install_git_v1_0_0(skills_root, suite=False)
+                env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+                cmd = [*installer, "codex", "--apply"]
+                if upgrade_suite:
+                    cmd.insert(-1, "--suite")
+                proc = subprocess.run(cmd, env=env, cwd=tmp, capture_output=True, timeout=20)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(
+                    (skills_root / SKILL.name / "SKILL.md").read_bytes(),
+                    (SKILL / "SKILL.md").read_bytes(),
+                )
+                backups = list((home / ".agents").glob(".pde-upgrade-*/previous/proof-driven-engineering"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(list(skills_root.glob(".pde-upgrade-*")), [])
+                if upgrade_suite:
+                    self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
+                else:
+                    self.assertTrue(
+                        (skills_root / SKILL.name / "references/specialists/pde-verify.md").is_file()
+                    )
+
+        # 2. Clean v1.0.0 (f953e49) 16-skill --suite -> v2.0.0 16-skill --suite (with full 16 backups)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            skills_root = home / ".agents/skills"
+            _install_git_v1_0_0(skills_root, suite=True)
+            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+            proc = subprocess.run(
+                [*installer, "codex", "--suite", "--apply"],
+                env=env,
+                cwd=tmp,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
+            expected_suite = build_skills.suite_resources()
+            for name, payload in expected_suite.items():
+                self.assertEqual(
+                    update_local.inventory(skills_root / name),
+                    update_local.digest(payload),
+                    f"{name} digest mismatch after v1.0.0 -> v2.0.0 --suite upgrade",
+                )
+            backup_dirs = list((home / ".agents").glob(".pde-upgrade-*/previous"))
+            self.assertEqual(len(backup_dirs), 1)
+            self.assertEqual({p.name for p in backup_dirs[0].iterdir()}, set(ALL_SKILLS))
+            self.assertEqual(list(skills_root.glob(".pde-upgrade-*")), [])
+
+        # 3. Clean v1.0.0 (f953e49) 16-skill --suite with 1-byte specialist customization refused atomically
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            skills_root = home / ".agents/skills"
+            _install_git_v1_0_0(skills_root, suite=True)
+            target_file = skills_root / "pde-security/SKILL.md"
+            target_file.write_bytes(target_file.read_bytes() + b" ")
+            before_digests = {name: update_local.inventory(skills_root / name) for name in ALL_SKILLS}
+            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+            proc = subprocess.run(
+                [*installer, "codex", "--suite", "--apply"],
+                env=env,
+                cwd=tmp,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 1)
+            for name in ALL_SKILLS:
+                self.assertEqual(update_local.inventory(skills_root / name), before_digests[name])
+
+        # 4. Clean v1.0.0 (f953e49) 16-skill --suite -> v2.0.0 standalone router
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            skills_root = home / ".agents/skills"
+            _install_git_v1_0_0(skills_root, suite=True)
+            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+            proc = subprocess.run(
+                [*installer, "codex", "--apply"],
+                env=env,
+                cwd=tmp,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                update_local.inventory(skills_root / SKILL.name),
+                update_local.digest(build_skills.resources()),
+            )
+
+    def test_installer_clean_v2_router_and_suite_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
@@ -322,6 +468,30 @@ class PackageTests(unittest.TestCase):
 
             self.assertTrue(target.is_dir(), "Live target must be restored on mid-swap rename failure")
             self.assertEqual(update_local.inventory(target), orig_digest)
+
+        # Multi-skill rollback during v1.0.0 -> v2.0.0 16-skill --suite upgrade
+        if _has_git_rev("f953e49"):
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                skills_root = home / ".agents/skills"
+                _install_git_v1_0_0(skills_root, suite=True)
+                orig_digests = {name: update_local.inventory(skills_root / name) for name in ALL_SKILLS}
+                fail_target = (skills_root / "pde-plan").resolve()
+                real_rename = Path.rename
+
+                def fail_mid_suite(self_path, dst):
+                    if dst == fail_target and self_path.parent.name != "previous":
+                        raise OSError("simulated mid-suite rename failure")
+                    return real_rename(self_path, dst)
+
+                with mock.patch.object(Path, "rename", fail_mid_suite):
+                    with self.assertRaises(OSError):
+                        update_local.update(home, "codex", apply=True, suite=True)
+
+                for name in ALL_SKILLS:
+                    skill_path = skills_root / name
+                    self.assertTrue(skill_path.is_dir(), f"{name} missing after mid-suite rollback")
+                    self.assertEqual(update_local.inventory(skill_path), orig_digests[name])
 
     def test_installer_refuses_symlinked_destination(self):
         with tempfile.TemporaryDirectory() as tmp:

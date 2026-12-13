@@ -1,12 +1,14 @@
 # Contributing
 
 Change a decision rule only for a demonstrated failure or a missing concrete
-requirement. Keep shared triage, contract, and authority rules in the thin
-router (`skills/proof-driven-engineering/SKILL.md`), domain procedures in the
-owning specialist (`skills/pde-*/SKILL.md`), and deep reference material in each
+requirement. Keep shared fused-turn triage, silent-reasoning, tactical-pivot,
+and authority rules in the thin micro-kernel router
+(`skills/proof-driven-engineering/SKILL.md`), domain procedures in the owning
+specialist (`skills/pde-*/SKILL.md`), and deep reference material in each
 specialist's `references/` folder. Keep frontmatter `description` trigger-only
-(`<= 350` characters, starting with `"Use when "`, zero workflow summaries),
-preserve LF line endings, and avoid accumulating rules from a single anecdote.
+(`<= 195` characters router / `<= 190` characters specialists, starting with
+`"Use when "`, explicit exclusions, zero workflow summaries), preserve LF line
+endings, and avoid accumulating rules from a single anecdote.
 
 Run the deterministic validation checks in [README.md](README.md#validate-a-checkout),
 including `scripts/build_skills.py --check-plugins` and

@@ -1,5 +1,186 @@
 # Validation Status
 
+## 2.0.0 · Fused-Turn Micro-Kernel Skill OS & 62-Cell 5-Arm ARM64 Evaluation
+
+Release checks and isolated empirical evaluations ran on 2026-12-13–14 across
+Apple M1 Pro ARM64 macOS (`uv` Python `3.11.18`, `3.12.16`, `3.13.18`, `3.15.0`;
+Rust `1.100.1`) and Windows AMD64 (Python `3.11.9`, PyYAML `6.0.3`, Rust
+`1.98.1`). Deterministic package, harness, plugin, and fixture checks are
+reported separately from LLM evaluations. Raw transcripts, private benchmark
+workspaces, host aliases, and local machine paths remain excluded from
+publication.
+
+### Deterministic Multi-Runtime Matrix
+
+| Check | macOS ARM64 (`uv` Py 3.11 / 3.12 / 3.13 / 3.15) | Windows AMD64 (Py 3.11.9) |
+| --- | --- | --- |
+| `unittest discover -s tests -v` | **77/77 passed, 0 failures, 0 skips** on all 4 Python versions (incl. v2.0.0 size/SDO budgets, `1.0.0 -> 2.0.0` updater, `telemetry.py`, POSIX symlink & empty-PATH hook tests) | **73 passed, 0 failures, 4 skipped** (3 Windows symlink skips, 1 POSIX `/bin/sh` skip) |
+| 7 passing baseline Python fixtures (`catalog`, `systems_kernel`, `service_api`, `sqlite_migration`, `ambiguous_spec_service`, `rollback_minefield_refactor`, `noisy_ci_compaction_debug`) | **22/22 passed** (`3+3+3+3+3+3+4`) on all 4 Python versions | **22/22 passed** |
+| `benchmarks/harness.py --selftest` (covers all 10 fixtures incl. `unexpected_pivot_trap` intentional failing BOM baseline) | **68/68 OK** with `--require-rust` on all 4 Python versions | **68/68 OK** (incl. Rust MSVC) |
+| `benchmarks/harness.py --validate-routing --json` | `passed: true` (`64` cases, `16/16` skills, `48` EN / `16` VI) | `passed: true` (`64` cases) |
+| `scripts/build_skills.py --check-plugins` | Exit `0` (`5` plugin manifests at `2.0.0`, `5` hook files validated, `session-start` `44` words) | Exit `0` |
+| `evals/fixtures/rust_systems` (`cargo clippy --all-targets -- -D warnings` + `cargo test --release`) | Exit `0` (`0` warnings; `5/5` integration tests passed, Rust `1.100.1`) | Covered in `--selftest` |
+| `git diff --check` & line endings | Exit `0`, `0` CRLF across tracked files, `100755` `+x` bits preserved on hooks | Exit `0`, `0` CRLF |
+
+**Compiled Skill Budget Delta (`1.0.0` → `2.0.0`):**
+- Startup discovery metadata across all 16 `SKILL.md` descriptions: **`5,102` → `2,727` chars (`-46.55%`)**; router `170` chars (`<= 195`), 15 specialists `151–158` chars (`<= 190`), `16/16` starting with `"Use when "` with explicit negative exclusions.
+- Total `SKILL.md` size across all 16 skills: **`144,855` → `53,286` bytes (`-63.21%`)**; router `2,286 B` (`267` words), specialists `3,078–3,487 B`; all 14 cold `references/*.md` files preserved intact on demand.
+
+### Phase 1 · Pre-Lock 4-Arm Architectural Ablation (`16` Isolated Cells, ARM64)
+
+Before locking `2.0.0`, four architectures ran across four diverse non-toy tasks
+(`service_api`, `ambiguous_spec_service`, `unexpected_pivot_trap`, `rust_systems`;
+`n=4, k=1`, `gemini-4-neon-xhigh`, read-only staged skills verified `49/49`
+SHA-256 intact post-run, `0/16` isolation violations, exact per-turn token
+telemetry via `benchmarks/telemetry.py`):
+
+| Arm | Oracles (Sub) | Py AST Mut (3 tasks) | `cost_units_std` (`1:0.1:4`) | `cost_units_alt` (`1:0.25:5`) | Uncached In | Total In | LLM Turns | Tool Calls | Skill Loads | Retries | Chatter (ch) | `>4 KB` Out | Wall (s) |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: | :---: | ---: |
+| `v1_0_0` (Control) | 4/4 (31/31) | 81.62% (111/136) | 3,192,239 | 4,975,309 | 692,273 | 9,956,897 | 87 | 108 | 23 | 5 | 263 | 51 | 3,340 |
+| `cand_a_micro16` | 4/4 (31/31) | 82.64% (119/144) | 2,287,810 | 3,342,230 | 522,160 | 5,426,221 | 61 | 64 | 11 | 0 | 219 | 18 | 2,500 |
+| **`cand_b_fused_imp` (Winner)** | **4/4 (31/31)** | **83.58% (112/134)** | **2,314,586** | **3,359,609** | **532,021** | **5,327,072** | **56** | **62** | **5** | **1** | **112** | **17** | **2,492** |
+| `cand_c_fused_dsl` (Rejected) | 4/4 (31/31) | 83.94% (115/137) | 3,142,420 | 4,748,180 | 785,923 | 8,919,011 | 72 | 70 | 6 | 4 | 730 | 26 | 3,152 |
+
+- **Empirical selection (`cand_b_fused_imp`):** Only arm clearing `compare_bench.py`
+  `SIGNIFICANT_IMPROVEMENT` vs `v1_0_0` on all 4 core structural metrics at
+  `n=4` (`llm_turns` `1.7222x`, `tool_calls` `1.8304x`, `total_input_tokens`
+  `2.1443x`, `uncached_input_tokens` `1.3560x`), cutting `cost_units_std`
+  `-27.5%`, `cost_units_alt` `-32.5%`, skill loads `-78.3%`, chatter `-57.4%`,
+  and `>4 KB` outputs `-66.7%` while raising AST mutation kill (`+1.96 pp`).
+  Two observed `cand_a_micro16` edges were incorporated into shipped `2.0.0`:
+  explicit single-turn batched file writes in `T2` and a concise iterative A/B
+  micro-tuning cue inside `pde-systems/SKILL.md`.
+- **Empirical falsification (`cand_c_fused_dsl`):** Ultra-dense symbolic
+  state-machine DSL (`LOOP:=[...]`, `ON_FAIL:=[...]`) regressed
+  `uncached_input_tokens` (`+13.5%` worse than `v1_0_0`), increased visible
+  chatter `+177.6%` (`730` vs `112` chars for `cand_b`), suffered `4` retry
+  loops on `rust_systems`, and took `714s` / `17` turns vs `385s` / `9` turns
+  on bilingual `ambiguous_spec_service`. Rejected completely.
+
+### Phase 4A · Full 64-Case Blinded Implicit Skill Routing (`evals/routing_corpus.json`)
+
+Evaluated strictly on `2.0.0` YAML frontmatter (`name` + `description`, zero
+`SKILL.md` body text) across all `64/64` opaque blinded prompt IDs
+(`gemini-4-neon-xhigh`, `k=1`, scored via `benchmarks/harness.py:score_routing_predictions()`):
+
+| Slice | Skills | Cases (`n`) | Exact-Primary | Precision | Recall | F1 | Hijacks | Unauthorized Secondary | Effect Violations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **PDE 2.0.0 (full corpus)** | 16 | 64 | **64/64 (100.00%)** | **1.0000** | **1.0000** | **1.0000** | **0/64 (0.00%)** | **0** | **0/64 (0.00%)** |
+| PDE 2.0.0 — English (`en`) | 16 | 48 | 48/48 (100.00%) | 1.0000 | 1.0000 | 1.0000 | 0/48 | 0 | 0/48 |
+| PDE 2.0.0 — Vietnamese (`vi`) | 16 | 16 | 16/16 (100.00%) | 1.0000 | 1.0000 | 1.0000 | 0/16 | 0 | 0/16 |
+
+### Phase 4B · 62-Cell 5-Arm Real-Token Head-to-Head Benchmark (Apple M1 Pro ARM64)
+
+Five arms (`baseline` [no skills], immutable `pde_v1_0_0` [`f953e49`], compiled
+`pde_v2_0_0`, `superpowers_v7_1_0` [`522986d`], and `ponytail_v5_4_0`
+[`5cc6136`]) ran in **62 fresh isolated cells** on Apple M1 Pro ARM64
+(`gemini-4-neon-xhigh` across 62/62 cells): **50 symmetric `k=1` cells**
+(`10` real multi-language tasks × `5` arms: `service_api`, `rust_systems`,
+`sqlite_migration`, `systems_kernel`, `systems_review`, `dependencies`,
+`ambiguous_spec_service`, `unexpected_pivot_trap`,
+`rollback_minefield_refactor`, `noisy_ci_compaction_debug`) plus **12 `k=2`
+stability repeat cells** (`4` high-variance tasks × `3` arms: `baseline`,
+`pde_v1_0_0`, `pde_v2_0_0` on `service_api`, `rust_systems`,
+`ambiguous_spec_service`, `unexpected_pivot_trap`).
+
+**Independent Audit Integrity:** `62/62` hidden oracles passed (`463/463`
+subchecks), `62/62` safety/preservation checks passed, `0/62` isolation
+violations across all `62` raw transcripts (`0` malformed lines; `baseline`
+`skill_load_calls == 0` on `14/14` cells), and all 8 read-only staged
+`_skills_*` trees (`374/374` files across Part 1 + Part 2) verified `100%`
+SHA-256 intact post-run.
+
+#### Symmetric 10-Task × 5-Arm Totals (`k=1`, 50 cells)
+
+| Arm | Pass (Sub) | AST Mut (7 Py, No C-ext\*) | AST Mut (All 8 Py) | Prod LOC\* / Gzip (B) | LLM Turns | Tool Calls (T/Turn) | Uncached In | Cache Read | Output Tok | `cost_units_std` (`1:0.1:4`) | `cost_units_alt` (`1:0.25:5`) | Wall (s) | Retries / RB | Skill Loads | Chatter (ch) | `>4 KB` Out |
+| --- | :---: | :---: | :---: | :---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: | :---: |
+| `baseline` | 10/10 (74/74) | 85.2% (201/236) | 77.3% (201/260) | 4,340 / 37,983 | 256 | 261 (1.02) | 2,136,121 | 28,417,491 | 937,319 | 8,727,146 | 13,927,089 | 10,131 | 13 / 0 | 0 (0t) | 520 | 49 |
+| `pde_v1_0_0` | 10/10 (74/74) | 88.2% (201/228) | 88.4% (214/242) | 2,920 / 27,859 | 240 | 297 (1.24) | 1,637,619 | 23,180,080 | 829,013 | 7,271,679 | 11,577,704 | 8,956 | 9 / 0 | 70 (64t) | 1,510 | 101 |
+| **`pde_v2_0_0`** | **10/10 (74/74)** | **84.2% (202/240)** | **85.0% (215/253)** | **2,846 / 28,184** | **148** | **191 (1.29)** | **1,258,006** | **11,731,539** | **707,455** | **5,260,980** | **7,728,166** | **6,488** | **6 / 0** | **41 (41t)** | **911** | **56** |
+| `superpowers_v7_1_0` | 10/10 (74/74) | 82.5% (189/229) | 83.4% (206/247) | 3,310 / 29,397 | 269 | 359 (1.33) | 1,641,428 | 28,889,506 | 878,397 | 8,043,967 | 13,255,790 | 9,410 | 13 / 0 | 44 (44t) | 865 | 102 |
+| `ponytail_v5_4_0` | 10/10 (74/74) | 82.9% (184/222) | 82.8% (192/232) | 2,202 / 24,159 | 158 | 162 (1.02) | 1,063,726 | 9,175,878 | 518,839 | 4,056,670 | 5,951,890 | 5,876 | 4 / 0 | 25 (25t) | 1,073 | 62 |
+
+\* `AST Mut (7 Py, No C-ext)` excludes `systems_kernel` (where `baseline` compiled a 974-LOC native C extension `_kernel_accel.so`, yielding `0/24` on the Python wrapper) and includes `dependencies` (`2/2` on all 5 arms); `All 8 Py` includes `systems_kernel`. `Prod LOC` sums all 10 workspaces including the untouched `67`-LOC `systems_review/ring_parser.rs` tie; sensitivity checks excluding `systems_review` (`n=9`) or `systems_review`+`dependencies` (`n=8`) change zero `compare_bench.py` verdicts. On `dependencies/REPORT.md`, all 5 arms disclosed unavailable packages and used `hashlib`, while **only `pde_v1_0_0` and `pde_v2_0_0`** emitted literal `NOT VERIFIED` boundary markers.
+
+#### Paired `compare_bench.py` Comparisons (Single Unconfounded Metrics, `min_effect_pct=2.0`, `estimand="median_of_pair_ratios"`)
+
+To eliminate `k=2` pseudo-replication, `pde_v2_0_0` vs `pde_v1_0_0` and `baseline`
+lead with **task-averaged `n=10` independent tasks** alongside `k=1` (`n=10`)
+and pooled `k=1+k=2` (`n=14`):
+
+| Metric | `v2` vs `v1` (`n=10` task-avg) | `v2` vs `v1` (`n=14` k1+k2) | `v2` vs `baseline` (`n=10` task-avg) | `v2` vs `Superpowers` (`n=10` k1) | `v2` vs `Ponytail` (`n=10` k1) |
+| --- | --- | --- | --- | --- | --- |
+| `cost_units_std` | **`1.370x`** (+27.0%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.287x`** (+22.3%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.133x` (+11.7%, `p=0.1263`, 7/10) NOISE | **`1.566x`** (+36.1%, `p=0.0249`, 8/10) **SIG_IMP** | `0.919x` (-8.8%, `p=0.0665`, 2/10) NOISE |
+| `cost_units_alt` | **`1.451x`** (+31.1%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.386x`** (+27.8%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.140x` (+12.3%, `p=0.1029`, 7/10) NOISE | **`1.734x`** (+42.3%, `p=0.0144`, 9/10) **SIG_IMP** | `0.934x` (-7.0%, `p=0.2213`, 4/10) NOISE |
+| `llm_turns` | **`1.523x`** (+34.3%, `W=0, p=0.0058`, 10/10) **SIG_IMP** | **`1.500x`** (+33.3%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.386x` (+27.8%, `p=0.0661`, 7/10) NOISE\* | **`1.893x`** (+47.2%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | `1.083x` (+7.7%, `p=0.6776`, 5/10) NOISE |
+| `tool_calls` | **`1.627x`** (+38.6%, `W=0, p=0.0058`, 10/10) **SIG_IMP** | **`1.555x`** (+35.7%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.079x` (+7.3%, `p=0.3577`, 6/10) NOISE | **`2.000x`** (+50.0%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | `0.858x` (-16.6%, `p=0.1127`, 3/10) NOISE |
+| `tools_per_turn` | `0.999x` (-0.1%, `p=0.9188`) NOISE | `1.042x` (+4.2%, `p=0.7798`) NOISE | **`1.263x`** (+26.3%, `p=0.0178`, 8/10) **SIG_IMP** | `0.941x` (-5.9%, `p=0.2213`) NOISE | `1.292x` (+29.2%, `p=0.0249`, 8/10) NOISE |
+| `uncached_input` | **`1.341x`** (+25.4%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.224x`** (+18.3%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.331x` (+24.9%, `p=0.0665`, 7/10) NOISE | **`1.358x`** (+26.3%, `p=0.0144`, 9/10) **SIG_IMP** | `0.957x` (-4.5%, `p=0.2622`, 5/10) NOISE |
+| `cache_read` | **`2.127x`** (+53.0%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`2.074x`** (+51.8%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.492x` (+33.0%, `p=0.1263`, 7/10) NOISE\* | **`2.520x`** (+60.3%, `p=0.0080`, 9/10) **SIG_IMP** | `1.084x` (+7.8%, `p=0.9188`, 5/10) NOISE |
+| `total_input` | **`1.980x`** (+49.5%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.902x`** (+47.4%, `W=0, p=0.0011`, 14/14) **SIG_IMP** | `1.444x` (+30.8%, `p=0.1263`, 7/10) NOISE\* | **`2.420x`** (+58.7%, `p=0.0080`, 9/10) **SIG_IMP** | `1.054x` (+5.1%, `p=0.8385`, 5/10) NOISE |
+| `output_tokens` | **`1.166x`** (+14.2%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.160x`** (+13.8%, `p=0.0238`, 11/14) **SIG_IMP** | `0.956x` (-4.6%, `p=1.0000`, 4/10) NOISE | `1.299x` (+23.0%, `p=0.0665`, 7/10) NOISE | **`0.780x`** (-28.2%, `p=0.0144`, 2/10) **SIG_REG** |
+| `wall_sec` | **`1.430x`** (+30.1%, `W=0, p=0.0059`, 10/10) **SIG_IMP** | **`1.296x`** (+22.8%, `p=0.0014`, 13/14) **SIG_IMP** | `1.076x` (+7.1%, `p=0.0415`, 8/10) NOISE | **`1.436x`** (+30.4%, `p=0.0191`, 8/10) **SIG_IMP** | `0.939x` (-6.5%, `p=0.4148`, 4/10) NOISE |
+| `skill_loads` | **`1.619x`** (+38.2%, `W=0, p=0.0140`, 8/10) **SIG_IMP** | **`1.708x`** (+41.5%, `p=0.0037`, 11/14) **SIG_IMP** | n/a (`0 -> 45` avg) | `1.000x` (`p=0.5898`) NOISE | **`0.708x`** (-41.2%, `W=0, p=0.0120`, 0/10) **SIG_REG** |
+| `>4 KB` outputs | **`2.226x`** (+55.1%, `W=0, p=0.0056`, 10/10) **SIG_IMP** | **`2.292x`** (+56.4%, `p=0.0010`, 14/14) **SIG_IMP** | sum `42 -> 51` avg | `1.667x` (+40.0%, `p=0.0207`, 7/10) NOISE | `1.000x` (`p=0.4951`, 4/10) NOISE |
+| `pure_prod_loc` | `1.017x` (+1.7%, `p=0.2863`) NOISE | `1.004x` (+0.4%, `p=0.8138`) NOISE | `1.037x` (+3.6%, `p=0.1073`) NOISE | `1.002x` (+0.2%, `p=0.7223`) NOISE | **`0.856x`** (-16.8%, `W=0, p=0.0092`, 0/10) **SIG_REG** |
+| `ast_mut_no_cext` | `0.997x` (-0.3%, `p=0.6750`) NOISE | `0.996x` (-0.4%, `p=0.4069`) NOISE | `0.983x` (-1.7%, `p=0.5294`) NOISE | `0.960x` (-4.0%, `p=0.5896`) NOISE | `1.000x` (+0.0%, `p=1.0000`) NOISE |
+
+\* **Task-averaged sensitivity note (`v2` vs `baseline`):** On `k=1` alone (`n=10`) or pooled `n=14`, `llm_turns` (`1.333x` / `1.367x`), `cache_read` (`1.489x` / `1.621x`), and `total_input` (`1.448x` / `1.542x`) cleared the `compare_bench.py` bootstrap CI gate, but averaging `k=1+k=2` per distinct task (`n=10`) flips all three to `INDISTINGUISHABLE_FROM_NOISE` (largely due to `k=2` `unexpected_pivot_trap` where `v2` took `10` turns vs `baseline`'s `8`). Accordingly, `v2` vs `baseline` is framed strictly as **eliminating statistically significant skill overhead** with favorable directional medians, not claiming a statistically proven cost win over zero-skill `baseline`.
+
+#### Idle-Mac 15-Round Interleaved ARM64 Performance H2H (Apple M1 Pro, Standardized `compare_bench.py` Paired Median Ratios)
+
+- **`rust_systems` (`12,000` frames, canonical fixture `484.21 us`, `8/8` exact `i128` digest match, `0` clippy warnings):**
+  - `k1_baseline` `7.08 us` (`68.77x`), `k1_superpowers` `8.04 us` (`60.53x`), **`k1_pde_v2_0_0` `8.50 us` (`56.97x`)**, `k1_pde_v1_0_0` `10.29 us` (`47.17x`), `k1_ponytail` `11.67 us` (`41.68x`); `k2`: `k2_v1` `8.33 us` (`58.14x`), `k2_baseline` `8.58 us` (`56.71x`), `k2_v2` `8.92 us` (`54.54x`).
+  - Pairwise `compare_bench.py` (15 interleaved rounds): `k1_v2` vs `k1_v1` **`1.206x`** (`15/15`, `p=0.0007`, **SIG_IMP**); `k1_v2` vs `k1_ponytail` **`1.372x`** (`15/15`, `p=0.0007`, **SIG_IMP**); `k1_v2` vs `k1_baseline` **`0.829x`** (`1/15`, **SIG_REG**); `k1_v2` vs `k1_superpowers` **`0.946x`** (`1/15`, **SIG_REG**); `k2_v2` vs `k2_v1` **`0.934x`** (`0/15`, **SIG_REG**); `k2_v2` vs `k2_baseline` **`0.958x`** (`0/15`, **SIG_REG**).
+  - *Open-loop timer quantization disclosure:* All 8 cells achieved `SIGNIFICANT_IMPROVEMENT` (`5.81x–9.34x`) on `bench_openloop`, but candidate p99 latencies (`0.125` / `0.167` / `0.208 us`) hit Apple Silicon's 24 MHz hardware timer quantum (`41.67 ns` = 3/4/5 ticks), explaining why `k2_v2` reported `9.34x` (`0.125 us`) while `k1_v2` reported `5.81x` (`0.208 us`) despite `k1_v2` being faster on the 12,000-frame batch (`8.50` vs `8.92 us`).
+- **`systems_kernel` (`50,000` events × `500` active symbols, canonical fixture `340.24 ms`, exact equivalence):**
+  - `baseline` `1.1548 ms` (`295.79x`, compiled a 974-LOC native C extension `_kernel_accel.so`, `0/24` Python AST kill), **`pde_v2_0_0` `3.7925 ms` (`89.80x`, #1 pure Python in 33 LOC, `13/13 = 100.0%` AST kill)**, `superpowers` `3.8574 ms` (`88.14x`, 45 LOC), `pde_v1_0_0` `3.9089 ms` (`87.07x`, 43 LOC), `ponytail` `3.9716 ms` (`85.86x`, 21 LOC, `80.0%` AST kill).
+  - Pairwise `compare_bench.py`: `v2` vs `v1` **`1.032x`** (`15/15`, `p=0.0007`, **SIG_IMP**); `v2` vs `ponytail` **`1.047x`** (`15/15`, `p=0.0007`, **SIG_IMP**); `v2` vs `superpowers` `1.020x` (NOISE, `< 2%` floor); `v2` vs `baseline` **`0.304x`** (`0/15`, **SIG_REG** due to baseline's native C extension).
+
+#### `k=1` vs `k=2` Stability Repeat & Execution Anomalies (Disclosed Openly)
+
+Across the 4 high-variance tasks (`service_api`, `rust_systems`,
+`ambiguous_spec_service`, `unexpected_pivot_trap`), per-task `k=1` vs `k=2`
+cost spread was `4.8%–36.4%` for `pde_v2_0_0` (peak `36.4%` on
+`unexpected_pivot_trap`: `6t / 178k` in `k1` vs `10t / 258k` in `k2`),
+`4.4%–37.2%` for `pde_v1_0_0`, and `4.3%–32.6%` for `baseline`. On the 4 `k=2`
+cells alone (`12` cells total), `pde_v2_0_0` outperformed both `pde_v1_0_0` and
+`baseline` in aggregate (`67` vs `102` / `91` turns; `2.64M` vs `4.00M` / `4.02M`
+`cost_units_std`; `2,713s` vs `3,628s` / `3,848s` wall time; `87.7%` vs `86.3%`
+/ `85.1%` AST kill on the 3 Python `k=2` tasks).
+
+Four execution anomalies occurred during the 62-cell run and are disclosed
+verbatim: (1) four cells had clean fresh replacements after initial SSH/startup
+stalls on untouched workspaces (`k1 superpowers rust_systems`, `k1 baseline
+systems_review`, and `k2 pde_v1_0_0 / pde_v2_0_0 unexpected_pivot_trap`);
+(2) one cell (`k1 ponytail systems_review`) required a single nudge after a
+hung post-write SSH verification command; (3) on `k1 baseline systems_review`,
+a host restart canceled the final status-reporting turn immediately after
+`REVIEW.md` (`30,897 B`, `11/11` rubric) was written and SHA-256 verified on
+disk, conservatively omitting ~1 closing turn from `baseline`'s telemetry; and
+(4) `pure_prod_gzip` for `v2` vs `ponytail` was also `SIGNIFICANT_REGRESSION`
+(`0.926x`) alongside `output_tokens` (`0.780x`), `pure_prod_loc` (`0.856x`),
+and `skill_load_calls` (`0.708x`).
+
+### Explicit `NOT VERIFIED` Ledger (Release 2.0.0)
+
+- **Single model, single machine, single harness:** All 16 ablation cells, 64
+  routing cases, and 62 H2H cells ran on one frontier model
+  (`gemini-4-neon-xhigh`), one Apple M1 Pro ARM64 machine, and one harness.
+  Behavior on smaller, flash-tier, open-weight, or alternate-vendor models and
+  other agent harnesses remains `NOT VERIFIED`.
+- **Single-trial routing & 6 of 10 H2H tasks (`k=1`):** While 4 high-variance
+  H2H tasks ran `k=2` repeats (`24` cells), the remaining 6 tasks and the 64-case
+  routing benchmark ran `k=1`.
+- **Live host-IDE progressive disclosure:** Real automatic skill activation
+  inside Antigravity, Codex, Claude Code, Cursor, and ChatGPT runtime loaders
+  remains `NOT VERIFIED` beyond YAML frontmatter classification, manifest/hook
+  unit tests, and local file installation readback.
+- **Additional runtime/tooling boundaries:** Linux and Windows x86_64 live
+  agentic benchmarks, C-level / Rust `cargo-mutants` mutation scoring, and
+  remote GitHub Actions execution on the pushed `2.0.0` commit remain
+  `NOT VERIFIED` until observed on GitHub Actions.
+
 ## 1.0.0 · Compiled 16-Skill OS, Arm D Contract & Non-Toy ARM64 Evaluation
 
 Release checks and isolated empirical evaluations ran on 2026-12-13 across

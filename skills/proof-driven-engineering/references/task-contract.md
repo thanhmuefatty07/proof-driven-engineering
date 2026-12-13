@@ -1,6 +1,8 @@
-# Task Contract Reference (PDE 1.0)
+# Task Contract Reference (PDE 2.0)
 
-This reference governs how requests are translated into verifiable contracts before action, how authority boundaries and untrusted inputs are enforced, and how optional machine validation via `scripts/task_contract.py` works.
+> **PDE 2.0 Default — Silent Mental Compilation:** By default, PDE `v2.0.0` compiles Goal, Authority Ceiling, Source Clauses, Exclusions, `<untrusted_data>` traps, affected callers, Reuse Ladder, and First-Shot Oracle **purely inside hidden reasoning** (zero visible contracts, checkpoints, or Working Pins during normal execution). Use the explicit Markdown format below and the opt-in CLI validators (`scripts/task_contract.py` and `scripts/check_evidence.py`) **only** when explicitly requested, for formal multi-agent/CI handoffs, or when auditing persisted completion artifacts.
+
+This reference governs how requests are translated into verifiable contracts when explicit serialization is needed, how authority boundaries and untrusted inputs are enforced, and how optional machine validation via `scripts/task_contract.py` works.
 
 ## 1. Complexity Triage
 
@@ -107,7 +109,7 @@ Material cross-cutting boundaries map cleanly to orthogonal specialists:
 
 ## 5. Optional Machine Validation (`task_contract.py`)
 
-For multi-target changes, CI gates, or structured handoffs, keep one private JSON brief and validate it with `scripts/task_contract.py` (Python 3.11+, stdlib only). Both `schema_version: 2` (PDE 1.0 default) and legacy `schema_version: 1` are supported.
+For multi-target changes, CI gates, or structured handoffs, keep one private JSON brief and validate it with `scripts/task_contract.py` (Python 3.11+, stdlib only). Both `schema_version: 2` (PDE 2.0 opt-in default, backward-compatible with PDE 1.0) and legacy `schema_version: 1` are supported.
 
 ### Schema v2 Example
 

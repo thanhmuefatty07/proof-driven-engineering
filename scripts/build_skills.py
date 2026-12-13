@@ -51,7 +51,7 @@ ANTIGRAVITY_ALLOWED_FIELDS = frozenset(
         "disabled",
     }
 )
-EXPECTED_PLUGIN_VERSION = "1.0.0"
+EXPECTED_PLUGIN_VERSION = "2.0.0"
 ZIP_FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 
 
@@ -334,7 +334,7 @@ def export(destination: Path, name: str, files: dict[str, bytes], archive: bool)
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Build clean portable PDE 1.0 skill packages (standalone router or 16-skill suite)"
+        description="Build clean portable PDE 2.0 skill packages (standalone router or 16-skill suite)"
     )
     parser.add_argument("destination", type=Path, nargs="?")
     parser.add_argument(

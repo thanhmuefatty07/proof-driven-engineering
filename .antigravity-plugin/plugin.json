@@ -1,8 +1,8 @@
 {
   "name": "proof-driven-engineering",
   "displayName": "Proof-Driven Engineering",
-  "version": "1.0.0",
-  "description": "Evidence-gated engineering skill suite: Hybrid Markdown task contracts with explicit authority ceilings, 15 orthogonal specialist skills, and deterministic verification tools.",
+  "version": "2.0.0",
+  "description": "Fused Micro-Kernel engineering OS: silent mental compilation, 3-turn parallel execution, instant tactical pivot, 15 orthogonal specialist micro-kernels, and opt-in verification CLIs.",
   "suggestedPrompts": [
     "Audit this pull request for hidden caller regressions and missing negative tests",
     "Diagnose the root cause of this failing test without guessing or masking symptoms",

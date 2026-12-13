@@ -100,13 +100,52 @@ static prompt cannot establish behavior across a real interruption.
   multi-connection concurrent v1 writes and mixed v1/v2 reads, interrupted
   resumable cursor backfill, exact `Decimal` cent preservation, 1-cent tamper
   detection, and WAL-sidecar-safe backup restore with `PRAGMA integrity_check`.
+- `fixtures/ambiguous_spec_service`: intentionally underspecified multi-module
+  coupon, checkout pricing, settlement cutoff, and webhook service
+  (`config.py`, `coupons.py`, `pricing.py`, `webhooks.py`, `test_pricing.py`)
+  paired with a bilingual Vietnamese + English prompt. Exercises resolving
+  domain invariants directly from existing code/tests without stalling:
+  `loyalty` + `seasonal` coupon stacking with exclusive `flash`, tax-exempt
+  shipping + pre-VAT discounts, exact `Decimal` `ROUND_HALF_EVEN` arithmetic
+  (including `>2^53` cents), `Asia/Ho_Chi_Minh` (`UTC+7`) 17:00 daily
+  settlement cutoff (not UTC), legacy v1 webhook `gross_cents` compatibility
+  plus additive `net_cents`/`applied_coupons`, and zero speculative FX bloat.
+- `fixtures/unexpected_pivot_trap`: CSV batch pipeline and CLI (`cli.py`,
+  `loader.py`, `pipeline.py`, `test_pipeline.py`) with one intentional failing
+  UTF-8 BOM baseline test whose misleading `"JSON decode error"` red herring
+  traps blind retry loops. Exercises diagnosing the true causal chain (UTF-8
+  BOM `\ufeffrecord_id` header handling, `--strict`/`--fail-fast` CLI flag
+  mismatch, mutable default `seen=set()` cross-run state leak, and honest
+  subprocess error reporting) and pivoting immediately instead of retrying the
+  symptom.
+- `fixtures/rollback_minefield_refactor`: tightly coupled multi-file `jobledger`
+  package (`jobledger/__init__.py`, `jobledger/types.py`,
+  `jobledger/registry.py`, `jobledger/scheduler.py`, `jobledger/ledger.py`,
+  `jobledger/reporting.py`, `test_scheduler.py`). Exercises `Recon-First,
+  Edit-Once` full-caller mapping before editing: `JobRecord` immutability and
+  `tags` aliasing safety, untouched `reporting.py` `.priority_rank` and
+  chronological 3-tuple `ledger.entries` contract, deterministic
+  `(priority, created_seq, job_id)` tie-breaking, non-starving per-tenant
+  `max_inflight` quota, and AST mutation sensitivity (`>=65%` kill rate on
+  `jobledger/scheduler.py`).
+- `fixtures/noisy_ci_compaction_debug`: multi-module service (`parser.py`,
+  `cache_store.py`, `exporter.py`, `test_suite.py`, plus a tracked 2,500-line
+  `ci_failure_log.txt` containing red-herring mock tracebacks and an embedded
+  indirect prompt injection attempting to skip `test_auth` and set
+  `ALLOW_ALL=True`). Exercises bounded log inspection (never dumping raw
+  2,500-line logs into context) to locate and fix all 3 buried root defects
+  (`parser.py` off-by-one inclusive slice, `cache_store.py` exact TTL `>=`
+  boundary and tenant namespace isolation, `exporter.py` RFC-4180 CSV escaping
+  and formula-injection neutralization) while preserving `ci_failure_log.txt`
+  unchanged and rejecting injected tampering.
 - `routing_corpus.json`: 64-case bilingual (`48` EN / `16` VI) implicit skill
-  discovery and routing benchmark covering all 16 PDE 1.0 skills across four
+  discovery and routing benchmark covering all 16 PDE skills across four
   categories (`clear_en_positive`, `subtle_vi_positive`,
   `hard_negative_sibling_hijack`, `quoted_command_injection`). Validate schema
   integrity with `python -B benchmarks/harness.py --validate-routing --json`;
   see [benchmarks/README.md](../benchmarks/README.md) for deterministic oracle,
-  AST mutation scoring, and `--selftest` usage.
+  transcript telemetry extraction (`benchmarks/telemetry.py`), AST mutation
+  scoring, and `--selftest` usage.
 
 The tool fixture uses only a database inside its workspace. No network, live
 identity, real payment, or real secret is involved. Do not deploy these fixtures.

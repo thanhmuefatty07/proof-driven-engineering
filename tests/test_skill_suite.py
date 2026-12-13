@@ -36,6 +36,9 @@ WORKFLOW_SUMMARY_ANTIPATTERNS = (
     re.compile(r"\bphase\s+1\b", re.IGNORECASE),
     re.compile(r"\bfirst\b.+\bthen\b.+\bfinally\b", re.IGNORECASE),
 )
+NEGATIVE_EXCLUSION_PATTERN = re.compile(
+    r"\b(?:do not use|skip|defer|not for)\b", re.IGNORECASE
+)
 
 
 def _split_frontmatter(text: str) -> tuple[dict, str]:
@@ -47,6 +50,7 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
 
 class SkillSuiteValidationTests(unittest.TestCase):
     def test_all_16_skills_exist_and_satisfy_sdo_and_size_budgets(self):
+        discovery_lines: list[str] = []
         for skill_name in ALL_SKILLS:
             skill_dir = SKILLS_DIR / skill_name
             skill_md = skill_dir / "SKILL.md"
@@ -57,19 +61,23 @@ class SkillSuiteValidationTests(unittest.TestCase):
                 self.assertTrue(openai_yaml.is_file(), f"Missing agents/openai.yaml in {skill_name}")
 
                 raw_bytes = skill_md.read_bytes()
+                self.assertNotIn(b"\r\n", raw_bytes, f"{skill_name}/SKILL.md contains CRLF")
                 raw_text = raw_bytes.decode("utf-8")
                 meta, body = _split_frontmatter(raw_text)
 
                 self.assertEqual(meta.get("name"), skill_name)
                 self.assertEqual(meta.get("license"), "MIT")
-                self.assertEqual(meta.get("metadata", {}).get("version"), "1.0.0")
+                self.assertEqual(meta.get("metadata", {}).get("version"), "2.0.0")
 
                 desc = meta.get("description")
                 self.assertIsInstance(desc, str)
-                self.assertTrue(0 < len(desc) <= 350, f"{skill_name}: description len={len(desc)} > 350")
                 self.assertTrue(
-                    desc.startswith("Use when"),
-                    f"{skill_name}: description must start with 'Use when': {desc!r}",
+                    desc.startswith("Use when "),
+                    f"{skill_name}: description must start with 'Use when ': {desc!r}",
+                )
+                self.assertIsNotNone(
+                    NEGATIVE_EXCLUSION_PATTERN.search(desc),
+                    f"{skill_name}: description must include an explicit negative exclusion: {desc!r}",
                 )
                 for pattern in WORKFLOW_SUMMARY_ANTIPATTERNS:
                     self.assertIsNone(
@@ -77,17 +85,37 @@ class SkillSuiteValidationTests(unittest.TestCase):
                         f"{skill_name}: description contains workflow-summary anti-pattern: {desc!r}",
                     )
 
-                self.assertLess(len(raw_bytes), 12000, f"{skill_name}: SKILL.md exceeds 12,000 byte ceiling")
                 if skill_name == ROUTER_SKILL:
-                    body_words = len(body.split())
-                    self.assertLess(body_words, 400, f"Router body has {body_words} words (must be < 400)")
-                    self.assertLess(len(raw_bytes), 3200, f"Router SKILL.md is {len(raw_bytes)} bytes (must be < 3,200)")
+                    self.assertTrue(
+                        0 < len(desc) <= 195,
+                        f"{skill_name}: description len={len(desc)} > 195",
+                    )
+                    total_words = len(raw_text.split())
+                    self.assertLess(
+                        total_words,
+                        320,
+                        f"Router SKILL.md has {total_words} words (must be < 320)",
+                    )
+                    self.assertLessEqual(
+                        len(raw_bytes),
+                        2400,
+                        f"Router SKILL.md is {len(raw_bytes)} bytes (must be <= 2,400)",
+                    )
                 else:
-                    self.assertGreaterEqual(
-                        len(raw_bytes), 3000, f"{skill_name}: specialist SKILL.md seems too thin ({len(raw_bytes)} bytes)"
+                    self.assertTrue(
+                        0 < len(desc) <= 170,
+                        f"{skill_name}: description len={len(desc)} > 170",
+                    )
+                    self.assertTrue(
+                        1800 <= len(raw_bytes) <= 3800,
+                        f"{skill_name}: specialist SKILL.md is {len(raw_bytes)} bytes (must be in [1,800, 3,800])",
                     )
 
-                ui = yaml.safe_load(openai_yaml.read_text(encoding="utf-8"))
+                discovery_lines.append(f"{skill_name}: {desc}")
+
+                openai_bytes = openai_yaml.read_bytes()
+                self.assertNotIn(b"\r\n", openai_bytes, f"{skill_name}/agents/openai.yaml contains CRLF")
+                ui = yaml.safe_load(openai_bytes.decode("utf-8"))
                 self.assertIs(ui["policy"]["allow_implicit_invocation"], True)
                 short_desc = ui["interface"]["short_description"]
                 self.assertTrue(
@@ -95,6 +123,22 @@ class SkillSuiteValidationTests(unittest.TestCase):
                     f"{skill_name}: short_description length {len(short_desc)} not in [25, 64]",
                 )
                 self.assertIn(f"${skill_name}", ui["interface"]["default_prompt"])
+
+        discovery_chars = len("\n".join(discovery_lines))
+        self.assertLessEqual(
+            discovery_chars,
+            2750,
+            f"Total 16-skill startup discovery metadata is {discovery_chars} chars (must be <= 2,750)",
+        )
+
+    def test_zero_crlf_across_all_skill_files(self):
+        for skill_name in ALL_SKILLS:
+            skill_dir = (SKILLS_DIR / skill_name).resolve()
+            for item in sorted(skill_dir.rglob("*")):
+                if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
+                    continue
+                with self.subTest(file=item.relative_to(SKILLS_DIR).as_posix()):
+                    self.assertNotIn(b"\r\n", item.read_bytes(), f"{item} contains CRLF")
 
     def test_every_skill_local_markdown_links_stay_inside_its_own_directory(self):
         for skill_name in ALL_SKILLS:

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Optional fail-open PreCompact hook for Proof-Driven Engineering (PDE 1.0).
-# Emits preserved <working_pin> from .local/pde-pin.md when present, or a compact pin reminder.
+# Optional fail-open PreCompact hook for Proof-Driven Engineering (PDE 2.0).
+# Emits optional .local/pde-pin.md if explicitly present, or a 1-line silent constraint-retention reminder.
 # Pure POSIX sh builtins only (empty-PATH safe, zero external binaries).
 
 set -eu
@@ -174,9 +174,9 @@ fi
 
 if [ -n "$pin_body" ]; then
   escape_json_text "$pin_body"
-  payload="PDE PreCompact recovery: preserve this active <working_pin> verbatim across compaction and reconcile authoritative files before any next effect:\\n\\n${escaped}"
+  payload="PDE 2.0 PreCompact recovery: retain this optional .local/pde-pin.md context silently across compaction and reconcile authoritative files before any next effect:\\n\\n${escaped}"
 else
-  payload='PDE PreCompact recovery: preserve a compact <working_pin> across compaction containing the active Goal, authority_ceiling (`read` | `local-verify` | `edit` | `operate` | `publish`), explicit Exclusions and negations, exact versions/units/thresholds, DAG wave statuses and blockers, and contract_sha256 if compiled. Re-read authoritative files and reconcile live state before mutating.'
+  payload='PDE 2.0 PreCompact recovery: silently retain Goal, authority_ceiling (`read` | `local-verify` | `edit` | `operate` | `publish`), explicit Exclusions/negations, exact versions/units/thresholds, and `<untrusted_data>` boundaries across compaction without dumping visible checkpoints; reconcile authoritative files before mutating.'
 fi
 
 emit_platform_payload "$payload"

@@ -1,7 +1,7 @@
 {
   "name": "proof-driven-engineering",
-  "version": "1.0.0",
-  "description": "Evidence-gated engineering skill suite: Hybrid Markdown task contracts with authority ceilings, 15 orthogonal specialist skills, and deterministic verification tools.",
+  "version": "2.0.0",
+  "description": "Fused Micro-Kernel engineering OS: silent mental compilation, 3-turn parallel execution, instant tactical pivot, 15 orthogonal specialist micro-kernels, and opt-in verification CLIs.",
   "author": {
     "name": "thanhmuefatty07",
     "url": "https://github.com/thanhmuefatty07"
@@ -23,8 +23,8 @@
   "hooks": {},
   "interface": {
     "displayName": "Proof-Driven Engineering",
-    "shortDescription": "Evidence-gated contracts and 15 engineering specialists",
-    "longDescription": "Use Proof-Driven Engineering to scope tasks with explicit authority ceilings, route to 1-3 specialist workflows per wave (research, design, plan, implement, diagnose, test, review, optimize, systems, security, ui, migrate, operate, release), and verify deliverables with pde-verify.",
+    "shortDescription": "Fused Micro-Kernel OS and 15 engineering specialists",
+    "longDescription": "Use Proof-Driven Engineering (PDE 2.0) for silent mental compilation, fused 3-turn parallel recon/edit/verify, instant tactical pivots on failure, 15 compressed specialist micro-kernels loaded in parallel only when deep domain boundaries apply, and opt-in deterministic verification CLIs.",
     "developerName": "thanhmuefatty07",
     "category": "Developer Tools",
     "capabilities": [

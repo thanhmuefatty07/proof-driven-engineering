@@ -1,6 +1,6 @@
 {
   "name": "proof-driven-engineering-marketplace",
-  "description": "Official plugin marketplace for Proof-Driven Engineering (PDE 1.0) skill suite",
+  "description": "Official plugin marketplace for Proof-Driven Engineering (PDE 2.0) Fused Micro-Kernel skill suite",
   "owner": {
     "name": "thanhmuefatty07",
     "url": "https://github.com/thanhmuefatty07"
@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "proof-driven-engineering",
-      "description": "Evidence-gated engineering skill suite: Hybrid Markdown task contracts, 15 orthogonal specialist skills, and deterministic verification tools.",
-      "version": "1.0.0",
+      "description": "Fused Micro-Kernel engineering OS: silent mental compilation, 3-turn parallel execution, instant tactical pivot, 15 orthogonal specialist micro-kernels, and opt-in verification CLIs.",
+      "version": "2.0.0",
       "source": "./",
       "author": {
         "name": "thanhmuefatty07",

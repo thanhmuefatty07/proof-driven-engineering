@@ -160,6 +160,23 @@ copied into this repository.
 | [SciPy wilcoxon](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.wilcoxon.html) and [SciPy binomtest](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.binomtest.html) | Paired Wilcoxon signed-rank testing on matched samples and exact two-sided binomial sign tests for multi-task `--suite` aggregation inside `compare_bench.py` (stdlib implementation) | Nonparametric tests remain power-limited at small `n` (`n=6` requires 6/6 agreement for exact sign `p < 0.05`); never pool collinear metrics for inference |
 | Internal Phase 1 4-arm ablation ([VALIDATION.md](VALIDATION.md)) | Empirical selection of Arm D (Hybrid Markdown Contract + XML strictly for `<untrusted_data>` spotlighting) over full-XML Arm C (`-35.96%` chars, `-33.33%` rx tokens, `-15.96%` wall time, `0/12` authority creep), plus `fast-path` triage and explicit `local-verify` vs `operate` effect separation | Single frontier model (`n=12` pre-execution plans, `k=1`); safety separation on C10 rests on `n=1/12` and smaller models remain `NOT VERIFIED` |
 
+## Fused-Turn Micro-Kernel Architecture & Real-Cost Telemetry in 2.0.0
+
+Reviewed on 2026-12-13–14. These primary studies on prompt/skill compression,
+prompt-caching economics, bounded context hygiene, and our internal 16-cell
+architectural ablation guided the 2.0.0 transition to the Fused-Turn
+Micro-Kernel Skill OS and `benchmarks/telemetry.py` dual-pricing measurement.
+No upstream skill text, hooks, or benchmark transcripts are copied into this
+repository.
+
+| Primary source | Applied mechanism in 2.0.0 | Boundary |
+| --- | --- | --- |
+| [SkillReducer / Skill Compression literature (arXiv:2603.29919)](https://arxiv.org/abs/2603.29919) | Compress always-loaded discovery metadata (`-46.55%` chars) and specialist `SKILL.md` bodies (`-63.21%` bytes) into concise telegraphic imperative kernels while isolating deep references on demand | Over-compression into symbolic notation can harm ambiguity handling and increase uncached token burn (falsified in our Phase 1 ablation) |
+| Cache-aware LLM pricing economics ([Anthropic prompt caching](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching), [OpenAI prompt caching](https://platform.openai.com/docs/guides/prompt-caching), [Google Gemini context caching](https://ai.google.dev/gemini-api/docs/caching)) | Separate `uncached_input_tokens`, `cache_read_tokens`, and `output_tokens` in `benchmarks/telemetry.py`, scoring both standard (`1 : 0.1 : 4`) and cache-conservative (`1 : 0.25 : 5`) dual cost models rather than conflating raw character counts with API cost | Provider cache TTLs, minimum prefix lengths, and output-to-input pricing multipliers vary by vendor and model generation |
+| [Context Folding & Bounded Observation Hygiene (arXiv:2510.11967)](https://arxiv.org/abs/2510.11967) | Bound tool outputs (`<= 4 KB` snippets, targeted `grep`/slices over multi-thousand-line CI logs), keep internal pins silent, and minimize per-turn context inflation across multi-step trajectories | Bounded previews can miss distant lines unless paired with explicit targeted search patterns and full-file checks on edited code |
+| [Multi-Turn Agent Failure Modes & Tactical Pivoting (LATS / Reflexion)](https://arxiv.org/abs/2310.04406) | Replace blind command retry loops with a 1-step root-cause classification and immediate tactical pivot rule inside Layer-0 and `pde-diagnose` | Verbal pivot discipline reduces cyclic retries empirically but cannot mechanically prevent stochastic detours on every task |
+| Internal 2.0.0 Phase 1 4-arm ablation ([VALIDATION.md](VALIDATION.md)) | Empirically selected `cand_b_fused_imp` (telegraphic imperative Fused-Turn kernel; `SIGNIFICANT_IMPROVEMENT` on `llm_turns`, `tool_calls`, `total_input_tokens`, and `uncached_input_tokens` vs `1.0.0`) and rejected symbolic state-machine DSL (`cand_c_fused_dsl`, which regressed uncached input `+13.5%` and chatter `+177.6%`) | Single frontier model (`n=4` non-toy tasks, `k=1` per cell); validated at larger scale in Phase 4B (`62` cells across `10` tasks × `5` arms + `k=2` repeats) |
+
 ## Attribution and licensing
 
 This project uses independently written instructions and original synthetic

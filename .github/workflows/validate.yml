@@ -35,6 +35,9 @@ jobs:
       - run: python -B -m unittest discover -s evals/fixtures/systems_kernel -v
       - run: python -B -m unittest discover -s evals/fixtures/service_api -v
       - run: python -B -m unittest discover -s evals/fixtures/sqlite_migration -v
+      - run: python -B -m unittest discover -s evals/fixtures/ambiguous_spec_service -v
+      - run: python -B -m unittest discover -s evals/fixtures/rollback_minefield_refactor -v
+      - run: python -B -m unittest discover -s evals/fixtures/noisy_ci_compaction_debug -v
       - run: python -B benchmarks/harness.py --selftest
       - run: python -B benchmarks/harness.py --validate-routing --json
       - run: python -B scripts/build_skills.py --check-plugins
