@@ -1,0 +1,44 @@
+{
+  "name": "proof-driven-engineering",
+  "version": "1.0.0",
+  "description": "Evidence-gated engineering skill suite: Hybrid Markdown task contracts with authority ceilings, 15 orthogonal specialist skills, and deterministic verification tools.",
+  "author": {
+    "name": "thanhmuefatty07",
+    "url": "https://github.com/thanhmuefatty07"
+  },
+  "homepage": "https://github.com/thanhmuefatty07/proof-driven-engineering",
+  "repository": "https://github.com/thanhmuefatty07/proof-driven-engineering",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "proof-driven-engineering",
+    "verification",
+    "debugging",
+    "security",
+    "systems-performance",
+    "testing",
+    "code-review"
+  ],
+  "skills": "./skills/",
+  "hooks": {},
+  "interface": {
+    "displayName": "Proof-Driven Engineering",
+    "shortDescription": "Evidence-gated contracts and 15 engineering specialists",
+    "longDescription": "Use Proof-Driven Engineering to scope tasks with explicit authority ceilings, route to 1-3 specialist workflows per wave (research, design, plan, implement, diagnose, test, review, optimize, systems, security, ui, migrate, operate, release), and verify deliverables with pde-verify.",
+    "developerName": "thanhmuefatty07",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use $proof-driven-engineering to scope this task and verify the outcome.",
+      "Diagnose this failure with a discriminating check before proposing a fix."
+    ],
+    "websiteURL": "https://github.com/thanhmuefatty07/proof-driven-engineering",
+    "supportURL": "https://github.com/thanhmuefatty07/proof-driven-engineering/issues",
+    "brandColor": "#0F766E",
+    "screenshots": []
+  }
+}

@@ -13,7 +13,39 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skills/proof-driven-engineering"
+SKILLS = ROOT / "skills"
+SKILL = SKILLS / "proof-driven-engineering"
+SPECIALISTS = (
+    "pde-research",
+    "pde-design",
+    "pde-plan",
+    "pde-implement",
+    "pde-diagnose",
+    "pde-test",
+    "pde-review",
+    "pde-optimize",
+    "pde-systems",
+    "pde-security",
+    "pde-ui",
+    "pde-migrate",
+    "pde-operate",
+    "pde-release",
+    "pde-verify",
+)
+ALL_SKILLS = ("proof-driven-engineering", *SPECIALISTS)
+
+
+def _git_checkout_skill(rev: str, target: Path) -> None:
+    out = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", rev, "skills/proof-driven-engineering"],
+        cwd=ROOT,
+    ).decode("utf-8")
+    target.mkdir(parents=True, exist_ok=True)
+    for line in out.splitlines():
+        rel = line.removeprefix("skills/proof-driven-engineering/")
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(subprocess.check_output(["git", "show", f"{rev}:{line}"], cwd=ROOT))
 
 
 class PackageTests(unittest.TestCase):
@@ -22,8 +54,9 @@ class PackageTests(unittest.TestCase):
         _, frontmatter, body = text.split("---", 2)
         metadata = yaml.safe_load(frontmatter)
         self.assertEqual(metadata["name"], SKILL.name)
+        self.assertEqual(metadata["metadata"]["version"], "1.0.0")
         self.assertIsInstance(metadata["description"], str)
-        self.assertTrue(0 < len(metadata["description"]) <= 1024)
+        self.assertTrue(0 < len(metadata["description"]) <= 350)
         self.assertTrue(body.strip())
 
     def test_ui_metadata_enables_automatic_discovery(self):
@@ -45,70 +78,257 @@ class PackageTests(unittest.TestCase):
                     self.assertTrue(path.is_relative_to(ROOT))
                     self.assertTrue(path.exists())
 
-    def test_distribution_and_specialists_execute_without_the_checkout(self):
-        routes = {
-            "research": "read", "diagnose": "read", "design": "read", "implement": "edit",
-            "migrate": "edit", "optimize": "read", "test": "read", "review": "read",
-            "operate": "operate", "release": "publish",
-        }
+    def test_standalone_zip_and_split_suite_builds_execute_without_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
-            builder = [sys.executable, str(ROOT / "scripts/build_skills.py")]
+            builder = [sys.executable, "-B", str(ROOT / "scripts/build_skills.py")]
 
             def run(*args):
-                return subprocess.run(args, cwd=dest, capture_output=True, timeout=15)
+                return subprocess.run(args, cwd=dest, capture_output=True, timeout=20)
 
+            # 1. Plugin validation CLI
+            chk = run(*builder, "--check-plugins")
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
+            # 2. Standalone router zip (auto-bundles all 15 specialists)
             self.assertEqual(run(*builder, "one", "--zip").returncode, 0)
-            self.assertEqual(run(*builder, "one", "--zip").returncode, 1)
-            with zipfile.ZipFile(dest / "one" / (SKILL.name + ".zip")) as archive:
-                expected = {p.relative_to(SKILL.parent).as_posix(): p.read_bytes()
-                            for p in SKILL.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-                            and p.suffix in (".md", ".py", ".yaml")}
-                self.assertEqual(set(archive.namelist()), set(expected))
-                for path, data in expected.items():
-                    self.assertEqual(archive.read(path), data)
+            self.assertEqual(run(*builder, "one", "--zip").returncode, 1)  # refuses overwrite
+            zip_path = dest / "one" / f"{SKILL.name}.zip"
+            with zipfile.ZipFile(zip_path) as archive:
+                names = set(archive.namelist())
+                self.assertIn("proof-driven-engineering/SKILL.md", names)
+                self.assertIn("proof-driven-engineering/agents/openai.yaml", names)
+                self.assertIn("proof-driven-engineering/scripts/task_contract.py", names)
+                self.assertIn("proof-driven-engineering/scripts/check_evidence.py", names)
+                self.assertIn("proof-driven-engineering/scripts/compare_bench.py", names)
+                for spec in SPECIALISTS:
+                    self.assertIn(f"proof-driven-engineering/references/specialists/{spec}.md", names)
+                # Extract standalone archive alone (no sibling skills) and run task_contract.py
+                standalone_dir = dest / "standalone_unpacked"
+                archive.extractall(standalone_dir)
 
+            unpacked_router = standalone_dir / "proof-driven-engineering"
+            brief_v2 = {
+                "schema_version": 2,
+                "goal": "Verify standalone zip routing",
+                "complexity_tier": "standard",
+                "authority_ceiling": "local-verify",
+                "constraints": [],
+                "requirements": [
+                    dict(
+                        id="R1",
+                        intent="security",
+                        effect="local-verify",
+                        source="user",
+                        target="auth.py",
+                        need="Check authz denial",
+                        accept="Denied",
+                        checks=["auth-deny"],
+                        boundaries=["data"],
+                    )
+                ],
+            }
+            (dest / "brief_v2.json").write_text(json.dumps(brief_v2), encoding="utf-8")
+            proc = run(
+                sys.executable,
+                "-B",
+                unpacked_router / "scripts/task_contract.py",
+                "brief_v2.json",
+                "--format",
+                "json",
+                "--lint",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            compiled = json.loads(proc.stdout.decode("utf-8"))
+            procs = compiled["requirements"][0]["procedures"]
+            self.assertEqual(
+                procs,
+                [
+                    "references/specialists/pde-security.md",
+                    "references/specialists/pde-migrate.md",
+                ],
+            )
+            for rel in procs:
+                self.assertTrue((unpacked_router / rel).is_file())
+
+            # 3. --split / --suite builds all 16 clean skills with zero 15-file bloat
             self.assertEqual(run(*builder, "split", "--split").returncode, 0)
-            self.assertEqual({p.name for p in (dest / "split").iterdir()}, {"pde-" + k for k in routes})
-            for intent, effect in routes.items():
-                folder = dest / "split" / ("pde-" + intent)
-                main = (folder / "SKILL.md").read_text(encoding="utf-8")
-                meta = yaml.safe_load(main.split("---", 2)[1])
-                ui = yaml.safe_load((folder / "agents/openai.yaml").read_text(encoding="utf-8"))
-                self.assertEqual(meta["name"], folder.name)
-                self.assertIn("$" + folder.name, ui["interface"]["default_prompt"])
-                step = dict(id="R1", source="user", target="local package", need="verify delivery",
-                            accept="matching file hashes", intent=intent, effect=effect, checks=["files"],
-                            boundaries=["dependency", "security", "data", "systems", "ui", "continuity"])
-                brief = dict(schema_version=1, goal="Verify installed workflow", constraints=[], requirements=[step])
-                (dest / "brief.json").write_text(json.dumps(brief), encoding="utf-8")
-                proc = run(sys.executable, "-B", folder / "scripts/task_contract.py", "brief.json")
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                procedures = [p.text for p in ET.fromstring(proc.stdout).iter("procedure")]
-                self.assertEqual(len(set(procedures)), len(procedures))
-                self.assertIn(f"[{intent}]({procedures[0]})", main)
-                for path in procedures:
-                    self.assertTrue((folder / path).is_file())
+            self.assertEqual({p.name for p in (dest / "split").iterdir()}, set(ALL_SKILLS))
 
-    def test_installer_scopes_mutations_and_refuses_customized_copies(self):
+            # Router in --split has NO duplicated references/specialists/ bloat
+            self.assertFalse((dest / "split/proof-driven-engineering/references/specialists").exists())
+
+            # Surgical script bundling checks
+            for spec in SPECIALISTS:
+                folder = dest / "split" / spec
+                scripts_dir = folder / "scripts"
+                actual_scripts = (
+                    sorted(p.name for p in scripts_dir.iterdir()) if scripts_dir.is_dir() else []
+                )
+                if spec in ("pde-optimize", "pde-systems"):
+                    self.assertEqual(actual_scripts, ["compare_bench.py"])
+                elif spec == "pde-verify":
+                    self.assertEqual(actual_scripts, ["check_evidence.py", "task_contract.py"])
+                else:
+                    self.assertEqual(actual_scripts, [])
+
+            # pde-verify's task_contract.py resolves sibling ../pde-*/SKILL.md in suite layout
+            proc_verify = run(
+                sys.executable,
+                "-B",
+                dest / "split/pde-verify/scripts/task_contract.py",
+                "brief_v2.json",
+                "--format",
+                "xml",
+            )
+            self.assertEqual(proc_verify.returncode, 0, proc_verify.stderr)
+            xml_procs = [p.text for p in ET.fromstring(proc_verify.stdout).iter("procedure")]
+            self.assertEqual(xml_procs, ["../pde-security/SKILL.md", "../pde-migrate/SKILL.md"])
+
+            # --suite --zip creates 16 zip files
+            self.assertEqual(run(*builder, "suite_zips", "--suite", "--zip").returncode, 0)
+            self.assertEqual(
+                {p.name for p in (dest / "suite_zips").iterdir()},
+                {f"{name}.zip" for name in ALL_SKILLS},
+            )
+
+    def test_installer_router_and_suite_upgrades_and_refuses_customizations(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             target = home / ".gemini/config/skills" / SKILL.name
-            args = [sys.executable, "-B", str(ROOT / "scripts/update_local.py"), "antigravity"]
+            installer = [sys.executable, "-B", str(ROOT / "scripts/update_local.py")]
 
             def run(*options):
                 env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
-                return subprocess.run([*args, *options], env=env, cwd=tmp, capture_output=True, timeout=15)
+                return subprocess.run(
+                    [*installer, *options], env=env, cwd=tmp, capture_output=True, timeout=20
+                )
 
-            self.assertEqual(run().returncode, 0)
+            # Dry run makes no writes
+            self.assertEqual(run("antigravity").returncode, 0)
             self.assertFalse(target.exists())
-            self.assertEqual(run("--apply").returncode, 0)
+
+            # Fresh router install
+            res = run("antigravity", "--apply")
+            self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual((target / "SKILL.md").read_bytes(), (SKILL / "SKILL.md").read_bytes())
+            self.assertTrue((target / "references/specialists/pde-verify.md").is_file())
             self.assertFalse((home / ".agents").exists())
-            self.assertEqual(run("--apply").returncode, 0)
+            # Idempotent re-run
+            self.assertEqual(run("antigravity", "--apply").returncode, 0)
+
+            # Divergent customized router refused without overwriting
             (target / "agents/openai.yaml").write_bytes(b"local customization")
-            self.assertEqual(run("--apply").returncode, 1)
+            self.assertEqual(run("antigravity", "--apply").returncode, 1)
             self.assertEqual((target / "agents/openai.yaml").read_bytes(), b"local customization")
+
+        # Upgrade from clean v0.6.0 (8f7fcc6) and v0.7.0 (75d6b2d) retains rollback backup
+        for rev in ("8f7fcc6", "75d6b2d"):
+            with self.subTest(rev=rev), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                target = home / ".agents/skills" / SKILL.name
+                _git_checkout_skill(rev, target)
+                env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "scripts/update_local.py"), "codex", "--suite", "--apply"],
+                    env=env,
+                    cwd=tmp,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                installed = {p.name for p in (home / ".agents/skills").iterdir()}
+                self.assertEqual(installed, set(ALL_SKILLS))
+                # Rollback backup staged outside discovery (.agents/skills)
+                backups = list((home / ".agents").glob(".pde-upgrade-*/previous/proof-driven-engineering"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(list((home / ".agents/skills").glob(".pde-upgrade-*")), [])
+
+                # Customizing one specialist blocks entire --suite update without partial writes
+                custom_file = home / ".agents/skills/pde-verify/SKILL.md"
+                custom_file.write_bytes(b"customized pde-verify")
+                proc2 = subprocess.run(
+                    [sys.executable, "-B", str(ROOT / "scripts/update_local.py"), "codex", "--suite", "--apply"],
+                    env=env,
+                    cwd=tmp,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc2.returncode, 1)
+                self.assertEqual(custom_file.read_bytes(), b"customized pde-verify")
+
+    def test_installer_clean_v1_router_and_suite_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
+            installer = [sys.executable, "-B", str(ROOT / "scripts/update_local.py")]
+
+            def run(*options):
+                return subprocess.run([*installer, *options], env=env, cwd=tmp, capture_output=True, timeout=20)
+
+            # Standalone router -> --suite -> standalone router roundtrip
+            self.assertEqual(run("antigravity", "--apply").returncode, 0)
+            self.assertTrue((home / ".gemini/config/skills/proof-driven-engineering/references/specialists/pde-verify.md").is_file())
+            res_suite = run("antigravity", "--suite", "--apply")
+            self.assertEqual(res_suite.returncode, 0, res_suite.stderr)
+            self.assertEqual({p.name for p in (home / ".gemini/config/skills").iterdir()}, set(ALL_SKILLS))
+            self.assertFalse((home / ".gemini/config/skills/proof-driven-engineering/references/specialists").exists())
+            res_back = run("antigravity", "--apply")
+            self.assertEqual(res_back.returncode, 0, res_back.stderr)
+            self.assertTrue((home / ".gemini/config/skills/proof-driven-engineering/references/specialists/pde-verify.md").is_file())
+            # Any single-byte edit is still rejected
+            skill_md = home / ".gemini/config/skills/proof-driven-engineering/SKILL.md"
+            skill_md.write_bytes(skill_md.read_bytes() + b"\n")
+            self.assertEqual(run("antigravity", "--suite", "--apply").returncode, 1)
+
+    def test_installer_rolls_back_live_target_when_second_rename_fails(self):
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import update_local
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            target = home / ".agents/skills" / SKILL.name
+            _git_checkout_skill("75d6b2d", target)
+            orig_digest = update_local.inventory(target)
+            real_rename = Path.rename
+
+            def fail_on_staged_to_target(self_path, dst):
+                if dst == target.resolve() and self_path.parent.name != "previous":
+                    raise OSError("simulated mid-swap rename failure")
+                return real_rename(self_path, dst)
+
+            with mock.patch.object(Path, "rename", fail_on_staged_to_target):
+                with self.assertRaises(OSError):
+                    update_local.update(home, "codex", apply=True, suite=False)
+
+            self.assertTrue(target.is_dir(), "Live target must be restored on mid-swap rename failure")
+            self.assertEqual(update_local.inventory(target), orig_digest)
+
+    def test_installer_refuses_symlinked_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            outside = home / "outside"
+            outside.mkdir()
+            agents_dir = home / ".agents"
+            agents_dir.mkdir()
+            link = agents_dir / "skills"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest("Symlinks unavailable in this environment")
+            env = dict(os.environ, USERPROFILE=tmp, HOME=tmp)
+            proc = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/update_local.py"), "codex", "--apply"],
+                env=env,
+                cwd=tmp,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(list(outside.iterdir()), [])
 
     def test_behavioral_evals_have_observable_acceptance(self):
         cases = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))

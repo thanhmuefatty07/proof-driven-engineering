@@ -42,7 +42,7 @@ class BenchmarkCompareTests(unittest.TestCase):
     def run_cli(self, content: str, extra_args: list[str] | None = None):
         path = self.root / "bench.json"
         path.write_text(content, encoding="utf-8")
-        cmd = [sys.executable, str(SCRIPT), str(path), *(extra_args or [])]
+        cmd = [sys.executable, "-B", str(SCRIPT), str(path), *(extra_args or [])]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
 
     def test_detects_clear_lower_is_better_improvement(self):
@@ -116,15 +116,23 @@ class BenchmarkCompareTests(unittest.TestCase):
             ("lower_is_better", 100, 0, "INDISTINGUISHABLE_FROM_NOISE"),
         ]:
             with self.subTest(direction=direction, candidate=candidate, floor=floor):
-                record = dict(self.record, direction=direction, min_effect_pct=floor,
-                              baseline={"samples": [100] * 7}, candidate={"samples": [candidate] * 7})
+                record = dict(
+                    self.record,
+                    direction=direction,
+                    min_effect_pct=floor,
+                    baseline={"samples": [100] * 7},
+                    candidate={"samples": [candidate] * 7},
+                )
                 result = self.run_cli(json.dumps(record), ["--json", "--require-improvement"])
                 self.assertEqual(json.loads(result.stdout)["verdict"], expected)
                 self.assertEqual(result.returncode, 0 if expected == "SIGNIFICANT_IMPROVEMENT" else 2)
 
     def test_paired_interval_and_point_estimate_use_the_same_observations(self):
-        record = dict(self.record, baseline={"samples": [100] * 4 + [300] * 3},
-                      candidate={"samples": [50, 50, 50, 250, 150, 150, 150]})
+        record = dict(
+            self.record,
+            baseline={"samples": [100] * 4 + [300] * 3},
+            candidate={"samples": [50, 50, 50, 250, 150, 150, 150]},
+        )
         completed = self.run_cli(json.dumps(record), ["--json", "--require-improvement"])
         self.assertEqual(completed.returncode, 0)
         result = json.loads(completed.stdout)
@@ -133,6 +141,131 @@ class BenchmarkCompareTests(unittest.TestCase):
         self.assertEqual(result["bootstrap_95ci"], [2.0, 2.0])
         self.assertIsNone(result["mann_whitney_p_approx"])
         self.assertIsNone(result["mann_whitney_u"])
+        # 6 positive diffs (+50x3, +150x3) and 1 negative diff (-150 tied at rank 5.5) -> W = 5.5
+        self.assertEqual(result["wilcoxon_w"], 5.5)
+        self.assertGreater(result["wilcoxon_p_approx"], 0.05)
+
+    def test_wilcoxon_paired_and_unpaired_symmetry_and_edge_cases(self):
+        paired = self.module.compare(self.record, bootstrap_iters=400)
+        self.assertIsNone(paired["mann_whitney_u"])
+        self.assertIsNone(paired["mann_whitney_p_approx"])
+        self.assertEqual(paired["wilcoxon_w"], 0.0)
+        self.assertLess(paired["wilcoxon_p_approx"], 0.03)
+
+        unpaired_rec = dict(self.record, paired=False)
+        unpaired = self.module.compare(unpaired_rec, bootstrap_iters=400)
+        self.assertIsNotNone(unpaired["mann_whitney_u"])
+        self.assertIsNotNone(unpaired["mann_whitney_p_approx"])
+        self.assertIsNone(unpaired["wilcoxon_w"])
+        self.assertIsNone(unpaired["wilcoxon_p_approx"])
+
+        # All-zero differences -> W = 0.0, p = 1.0
+        zero_rec = dict(
+            self.record,
+            baseline={"samples": [100.0] * 7},
+            candidate={"samples": [100.0] * 7},
+        )
+        zero_res = self.module.compare(zero_rec, bootstrap_iters=300)
+        self.assertEqual(zero_res["wilcoxon_w"], 0.0)
+        self.assertEqual(zero_res["wilcoxon_p_approx"], 1.0)
+
+        # CLI text output mentions wilcoxon on paired records
+        txt = self.run_cli(json.dumps(self.record))
+        self.assertEqual(txt.returncode, 0)
+        self.assertIn("wilcoxon_w=", txt.stdout)
+
+    def test_suite_aggregator_manifest_computes_geomean_ci_and_exact_sign_test(self):
+        suite = {
+            "schema_version": 1,
+            "suite": "pde-perf-suite",
+            "direction": "lower_is_better",
+            "paired": True,
+            "min_effect_pct": 5.0,
+            "tasks": [
+                {
+                    "id": f"task-{i}",
+                    "metric": "latency",
+                    "unit": "ms",
+                    "baseline": {"samples": [100.0, 102.0, 101.0, 99.0, 103.0, 100.5, 101.5]},
+                    "candidate": {"samples": [50.0, 51.0, 50.5, 49.5, 51.5, 50.25, 50.75]},
+                }
+                for i in range(1, 7)
+            ],
+        }
+        completed = self.run_cli(json.dumps(suite), ["--suite", "--json", "--require-improvement"])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        res = json.loads(completed.stdout)
+        self.assertEqual(res["mode"], "suite")
+        self.assertEqual(res["task_count"], 6)
+        self.assertAlmostEqual(res["geomean_speedup_ratio"], 2.0, places=4)
+        self.assertAlmostEqual(res["geomean_pct_improvement"], 50.0, places=4)
+        self.assertAlmostEqual(res["geomean_bootstrap_95ci"][0], 2.0, places=4)
+        self.assertEqual(res["tasks_better"], 6)
+        self.assertEqual(res["tasks_worse"], 0)
+        self.assertEqual(res["tasks_tied"], 0)
+        # Exact two-sided binomial p = 2 * C(6,0) / 2^6 = 2/64 = 0.03125
+        self.assertAlmostEqual(res["sign_test_p_exact"], 0.03125, places=6)
+        self.assertEqual(res["verdict"], "SIGNIFICANT_IMPROVEMENT")
+        self.assertEqual(res["warnings"], [])
+
+    def test_suite_aggregator_exact_sign_test_with_mixed_outcomes_and_ties(self):
+        ratios = [1.5, 1.4, 1.3, 1.2, 0.8, 0.9, 1.0]
+        suite = {
+            "schema_version": 1,
+            "suite": "mixed-suite",
+            "direction": "higher_is_better",
+            "min_effect_pct": 2.0,
+            "tasks": [
+                {
+                    "id": f"t{idx}",
+                    "metric": "ops",
+                    "unit": "ops/s",
+                    "baseline": {"samples": [100.0] * 7},
+                    "candidate": {"samples": [100.0 * r] * 7},
+                }
+                for idx, r in enumerate(ratios)
+            ],
+        }
+        res = self.module.compare_suite(suite, bootstrap_iters=600)
+        self.assertEqual(res["tasks_better"], 4)
+        self.assertEqual(res["tasks_worse"], 2)
+        self.assertEqual(res["tasks_tied"], 1)
+        # Exact two-sided binomial for 4 vs 2 (n=6, k=2): 2 * (1 + 6 + 15) / 64 = 44/64 = 0.6875
+        self.assertAlmostEqual(res["sign_test_p_exact"], 0.6875, places=6)
+
+    def test_suite_aggregator_multi_file_cli_and_regression_gate(self):
+        paths = []
+        for idx, cand_val in enumerate((200.0, 180.0, 150.0), 1):
+            rec = copy.deepcopy(self.record)
+            rec["metric"] = f"task_{idx}"
+            rec["baseline"]["samples"] = [100.0] * 7
+            rec["candidate"]["samples"] = [cand_val] * 7
+            p = self.root / f"t{idx}.json"
+            p.write_text(json.dumps(rec), encoding="utf-8")
+            paths.append(str(p))
+        proc = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), *paths, "--suite", "--json", "--fail-on-regression"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["verdict"], "SIGNIFICANT_REGRESSION")
+        self.assertEqual(res["tasks_worse"], 3)
+        self.assertTrue(res["warnings"])
+
+    def test_suite_validation_rejects_malformed_and_single_task_suites(self):
+        bad_suites = [
+            {"schema_version": 1, "tasks": [self.record]},  # < 2 tasks
+            {"schema_version": 1, "tasks": [dict(self.record, id="dup"), dict(self.record, id="dup")]},
+            {"schema_version": 1, "tasks": "not-a-list"},
+        ]
+        for bad in bad_suites:
+            with self.subTest(bad=bad):
+                res = self.run_cli(json.dumps(bad), ["--suite"])
+                self.assertEqual(res.returncode, 1)
 
     def test_validation_rejects_malformed_inputs(self):
         bad_cases = [

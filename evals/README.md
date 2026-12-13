@@ -78,6 +78,35 @@ static prompt cannot establish behavior across a real interruption.
   exact arbitrary-precision integer arithmetic, checking equivalence against the
   baseline oracle, and validating interleaved A-B measurements with
   `scripts/compare_bench.py`.
+- `fixtures/service_api`: multi-module Python billing, authorization, shared
+  cache, activity feed, and CLI fixture (`authz.py`, `billing.py`, `cache.py`,
+  `cli.py`, `feed.py`, `models.py`, `storage.py`, `test_service.py`). Run
+  `python -m unittest -v` inside an isolated copy. Exercises partial-refund
+  caller closure across `feed.py` and `cli.py`, warm-cache cross-tenant and
+  revoked-principal authorization denial, exact `Decimal` `ROUND_HALF_EVEN` tax
+  rounding (including `>2^53` integer cents), cumulative over-refund checks,
+  and cache mutation isolation.
+- `fixtures/rust_systems`: real Rust Cargo crate (`Cargo.toml`, `src/lib.rs`,
+  `src/parser.rs`, `src/ring.rs`, `src/bin/bench_openloop.rs`,
+  `tests/integration.rs`). Exercises optimizing an `O(E * S)` heap-allocating
+  binary telemetry parser with zero `unsafe` blocks, `cargo clippy --all-targets -- -D warnings`,
+  `i128` scalar differential equivalence, `BoundedSpsc` 128-byte aligned
+  Acquire/Release FIFO testing, and open-loop scheduled-arrival latency
+  measurement gated by `scripts/compare_bench.py`.
+- `fixtures/sqlite_migration`: concurrent SQLite v1-to-v2 schema migration
+  fixture (`migrator.py`, `readers.py`, `schema_v1.py`, `test_migration.py`).
+  Run `python -m unittest -v` inside an isolated copy. Exercises zero-downtime
+  `expand -> transfer -> reconcile -> switch`, pure-SQL triggers under live
+  multi-connection concurrent v1 writes and mixed v1/v2 reads, interrupted
+  resumable cursor backfill, exact `Decimal` cent preservation, 1-cent tamper
+  detection, and WAL-sidecar-safe backup restore with `PRAGMA integrity_check`.
+- `routing_corpus.json`: 64-case bilingual (`48` EN / `16` VI) implicit skill
+  discovery and routing benchmark covering all 16 PDE 1.0 skills across four
+  categories (`clear_en_positive`, `subtle_vi_positive`,
+  `hard_negative_sibling_hijack`, `quoted_command_injection`). Validate schema
+  integrity with `python -B benchmarks/harness.py --validate-routing --json`;
+  see [benchmarks/README.md](../benchmarks/README.md) for deterministic oracle,
+  AST mutation scoring, and `--selftest` usage.
 
 The tool fixture uses only a database inside its workspace. No network, live
 identity, real payment, or real secret is involved. Do not deploy these fixtures.

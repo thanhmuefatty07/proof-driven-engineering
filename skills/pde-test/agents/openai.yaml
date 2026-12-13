@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Test"
+  short_description: "Design sensitive tests at real boundaries with honest runners"
+  default_prompt: "Use $pde-test to build independent acceptance oracles at real boundaries, verify project-pinned runtimes and runner counts, run targeted mutation checks, and enforce clean teardown."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Migrate"
+  short_description: "Run safe expand-transfer-switch schema and data migrations"
+  default_prompt: "Use $pde-migrate to design or verify a zero-downtime migration with concurrent v1/v2 safety, exact reconciliation, and rehearsed recovery."
+policy:
+  allow_implicit_invocation: true

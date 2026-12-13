@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Security"
+  short_description: "Threat-model, audit, and verify security trust boundaries"
+  default_prompt: "Use $pde-security to build a threat model, audit or remediate trust boundaries with complete mediation, and verify negative denial tests."
+policy:
+  allow_implicit_invocation: true

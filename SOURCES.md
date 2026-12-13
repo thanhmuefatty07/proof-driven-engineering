@@ -140,6 +140,26 @@ measurement.
 | [Agner Fog: Software Optimization Resources](https://www.agner.org/optimize/) | Execution port throughput/latency, dependency-chain breaking, calling/aliasing costs, and instruction-level trade-offs | Instruction tables are CPU-microarchitecture specific; verify with generated assembly and profiling |
 | [TigerBeetle: TIGER_STYLE Engineering Discipline](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md) | Upfront static memory allocation, explicit resource bounds, zero-ambiguity invariants, and deterministic simulation testing | Static allocation applies to bounded systems workloads; adapt bounds explicitly for dynamic workloads |
 
+## Compiled Skill OS, Contract Representation, and Benchmarks in 1.0.0
+
+Reviewed on 2026-12-13. These primary empirical papers, specifications,
+statistical references, and our internal Phase 1 ablation guided the 1.0.0
+compilation into a thin router plus 15 orthogonal first-class specialist skills,
+the Arm D Hybrid Markdown + XML spotlighting contract, and the non-toy ARM64
+evaluation harness. No upstream skill prose, hooks, or benchmark transcripts are
+copied into this repository.
+
+| Primary source | Applied mechanism in 1.0.0 | Boundary |
+| --- | --- | --- |
+| [SkillsBench (arXiv:2602.12670)](https://arxiv.org/abs/2602.12670) | Keep curated procedural skills concise and cap per-wave loading at 1–3 focused skills rather than loading monolithic documentation dumps | Curated-skill benefits depend on task-skill match and model tier; self-generated or bloated skills can regress results |
+| [SWE-Skills-Bench (arXiv:2603.15401)](https://arxiv.org/abs/2603.15401) | Evaluate skills on pinned multi-file repositories with paired with-vs-without runs and executable hidden test oracles rather than prose audits | Real-repo gains are narrow and domain-specific; frontier models can saturate binary pass rates and expose overhead regressions |
+| [StruQ (Chen et al., arXiv:2402.06363)](https://arxiv.org/abs/2402.06363) and [Spotlighting (Hines et al., arXiv:2403.14720)](https://arxiv.org/abs/2403.14720) | Structurally delimit untrusted logs, notes, tickets, and tool outputs inside `<untrusted_data source="..." trust="untrusted">` blocks while keeping user authority separate | Prompt-level structural separation reduces indirect prompt injection risk but is not an OS/sandbox security boundary |
+| [Agent Skills specification](https://agentskills.io/specification) and [description optimization](https://agentskills.io/skill-creation/optimizing-descriptions) | Portable 16-skill `SKILL.md` layout, progressive disclosure, strict trigger-only frontmatter (`<= 350` chars, `"Use when "`, explicit exclusions), and blinded frontmatter-only routing evaluation | Frontmatter classification tests do not measure live IDE auto-loader activation across host products |
+| [Superpowers (v7.1 SDO & bulletproofing)](https://github.com/obra/superpowers) | Skill Description Optimization (trigger-only frontmatter, zero workflow summaries), compact decision trees, and rationalization-resistance "Red Flags" tables across all 15 specialists | Rationalization tables guide model behavior but do not mechanically enforce compliance; upstream prose is not copied |
+| [Ponytail (v5.4 Reuse Ladder & agentic bench)](https://github.com/DietrichGebert/ponytail) | Reuse-before-rewrite discipline inside `pde-implement` (prefer existing helpers/stdlib before new abstractions) and paired multi-arm live agentic benchmarking against a no-skill baseline | Compact code must still preserve compatibility, security boundaries, and verification coverage; upstream prose is not copied |
+| [SciPy wilcoxon](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.wilcoxon.html) and [SciPy binomtest](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.binomtest.html) | Paired Wilcoxon signed-rank testing on matched samples and exact two-sided binomial sign tests for multi-task `--suite` aggregation inside `compare_bench.py` (stdlib implementation) | Nonparametric tests remain power-limited at small `n` (`n=6` requires 6/6 agreement for exact sign `p < 0.05`); never pool collinear metrics for inference |
+| Internal Phase 1 4-arm ablation ([VALIDATION.md](VALIDATION.md)) | Empirical selection of Arm D (Hybrid Markdown Contract + XML strictly for `<untrusted_data>` spotlighting) over full-XML Arm C (`-35.96%` chars, `-33.33%` rx tokens, `-15.96%` wall time, `0/12` authority creep), plus `fast-path` triage and explicit `local-verify` vs `operate` effect separation | Single frontier model (`n=12` pre-execution plans, `k=1`); safety separation on C10 rests on `n=1/12` and smaller models remain `NOT VERIFIED` |
+
 ## Attribution and licensing
 
 This project uses independently written instructions and original synthetic

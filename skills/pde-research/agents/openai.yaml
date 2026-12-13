@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Research"
+  short_description: "Verify technical claims, trade-offs, and dependency surfaces"
+  default_prompt: "Use $pde-research to verify technical claims from primary sources, audit counterevidence, and ground unfamiliar or version-sensitive dependencies and APIs."
+policy:
+  allow_implicit_invocation: true

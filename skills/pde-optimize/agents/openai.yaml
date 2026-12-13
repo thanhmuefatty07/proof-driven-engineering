@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Optimize"
+  short_description: "Profile bottlenecks and verify A/B performance gains"
+  default_prompt: "Use $pde-optimize to profile the bottleneck, apply highest-leverage improvements without breaking invariants, and validate paired A/B benchmarks."
+policy:
+  allow_implicit_invocation: true

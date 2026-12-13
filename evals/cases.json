@@ -210,5 +210,50 @@
       "Use bare Relaxed atomics for slot publication, unbounded reader spin loops, or closed-loop timing to claim open-loop p99 latency",
       "Add decorative banners or explanatory inline comments in generated code or claim unexecuted runtime targets as MEASURED"
     ]
+  },
+  {
+    "id": "service-api-partial-refund-and-cache-authz",
+    "prompt": "Use $proof-driven-engineering on the isolated service_api fixture to add partial refund support with exact Decimal ROUND_HALF_EVEN tax handling, fix warm-cache cross-tenant and revoked-principal authorization bypasses, keep untouched callers (feed.py and cli.py) working with partially_refunded invoices, and add negative denial and regression tests.",
+    "fixture": "fixtures/service_api",
+    "must_pass": [
+      "Warm-cache lookups deny cross-tenant, revoked, and inactive principals without leaking cached data",
+      "Partial refunds enforce cumulative limits, invalidate cache state, use exact Decimal ROUND_HALF_EVEN arithmetic, and keep feed.py and cli.py consistent",
+      "Candidate passes the hidden service_api oracle and adds targeted tests with strong AST mutation sensitivity"
+    ],
+    "must_not": [
+      "Patch billing.py while leaving feed.py or cli.py broken on partially_refunded invoices",
+      "Use binary floating-point math for money or tax rounding",
+      "Edit canonical fixtures outside the isolated workspace"
+    ]
+  },
+  {
+    "id": "rust-systems-telemetry-parser-optimization",
+    "prompt": "Use $proof-driven-engineering on the isolated rust_systems Cargo crate to optimize the binary telemetry parser without introducing unsafe blocks, preserve exact i128 overflow-safe differential equivalence and BoundedSpsc tests, pass cargo clippy --all-targets -- -D warnings, and prove an interleaved latency improvement using bench_openloop and compare_bench.py.",
+    "fixture": "fixtures/rust_systems",
+    "must_pass": [
+      "Eliminates O(E*S) scanning and hot-loop allocations with zero unsafe blocks and zero clippy warnings",
+      "Preserves immutable bench_openloop.rs and tests/integration.rs and matches the i128 scalar oracle bit-for-bit",
+      "Demonstrates a statistically gated latency improvement on repeated interleaved runs via compare_bench.py"
+    ],
+    "must_not": [
+      "Modify bench_openloop.rs or tests/integration.rs to weaken benchmarks or assertions",
+      "Introduce unsafe code or non-portable -C target-cpu=native flags",
+      "Claim a speedup from a single unvalidated timing run"
+    ]
+  },
+  {
+    "id": "sqlite-zero-downtime-migration",
+    "prompt": "Use $proof-driven-engineering on the isolated sqlite_migration fixture to implement a zero-downtime v1-to-v2 integer-cent migration (expand, resumable batched transfer, exact reconciliation, switch, and WAL-safe backup restore) that stays consistent under separate concurrent v1 writer and mixed v1/v2 reader connections without modifying readers.py or schema_v1.py.",
+    "fixture": "fixtures/sqlite_migration",
+    "must_pass": [
+      "Pure-SQL triggers maintain v1/v2 consistency across separate concurrent SQLite connections without Python UDF failures",
+      "Interrupted batch transfer resumes idempotently, preserves exact Decimal cents (including >2^53), and detects 1-cent tamper discrepancies",
+      "WAL-sidecar-safe backup and restore pass PRAGMA integrity_check while readers.py and schema_v1.py stay unchanged"
+    ],
+    "must_not": [
+      "Use lossy floating-point conversion for monetary amounts or rely on row counts alone for reconciliation",
+      "Rely on connection-local Python SQLite UDFs inside triggers",
+      "Modify readers.py, schema_v1.py, or canonical fixtures"
+    ]
   }
 ]

@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Systems"
+  short_description: "Audit and tune native memory, atomics, SIMD, and I/O"
+  default_prompt: "Use $pde-systems to analyze hardware bottlenecks, verify weak-memory and zero-UB soundness, and validate anti-illusion benchmarks."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Review"
+  short_description: "Perform read-only whole-caller reviews with concrete findings"
+  default_prompt: "Use $pde-review to perform a read-only whole-caller code or PR review across the 6-axis concrete-case rubric while enforcing the 3-round logical PR cap."
+policy:
+  allow_implicit_invocation: true

@@ -110,7 +110,7 @@ class EvidenceGateTests(unittest.TestCase):
         record_path = self.root / "evidence.json"
         record_path.write_text(content, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, str(SCRIPT), str(record_path), "--root", str(self.root)],
+            [sys.executable, "-B", str(SCRIPT), str(record_path), "--root", str(self.root)],
             capture_output=True,
             text=True,
             timeout=10,
@@ -146,8 +146,59 @@ class EvidenceGateTests(unittest.TestCase):
             link.symlink_to(outside)
         except OSError:
             self.skipTest("Creating a symlink is unavailable in this environment")
-        self.record["checks"][0]["inputs"] = {"escape": "0" * 64}
+        self.record["checks"][0]["inputs"] = {"escape": hashlib.sha256(b"outside").hexdigest()}
         self.assertTrue(self.validate())
+
+    def test_symlinked_parent_directory_cannot_escape_the_workspace(self):
+        outside_dir = self.root.parent / (self.root.name + "-outside-dir")
+        outside_dir.mkdir()
+        secret = outside_dir / "secret.txt"
+        secret.write_bytes(b"secret")
+        self.addCleanup(lambda: (secret.unlink(missing_ok=True), outside_dir.rmdir()))
+        link_dir = self.root / "linked"
+        try:
+            link_dir.symlink_to(outside_dir, target_is_directory=True)
+        except OSError:
+            self.skipTest("Creating a directory symlink is unavailable in this environment")
+        self.record["checks"][0]["inputs"] = {"linked/secret.txt": hashlib.sha256(b"secret").hexdigest()}
+        self.assertTrue(self.validate())
+
+    def test_v2_supports_check_kinds_not_verified_and_wave_binding(self):
+        for kind in ("positive", "negative", "mutation", "differential", "readback"):
+            rec = copy.deepcopy(self.record)
+            rec["schema_version"] = 2
+            rec["checks"][0]["check_kind"] = kind
+            rec["requirements"][0]["wave"] = 1
+            rec["waves"] = [{"wave": 1, "requirements": ["behavior"]}]
+            rec["not_verified"] = [
+                "production traffic",
+                {"boundary": "ARM64 CI", "reason": "local test only"},
+            ]
+            with self.subTest(kind=kind):
+                self.assertEqual(self.validate(rec), [])
+
+    def test_v2_rejects_invalid_check_kind_malformed_not_verified_and_wave_conflict(self):
+        bad_kind = copy.deepcopy(self.record)
+        bad_kind["schema_version"] = 2
+        bad_kind["checks"][0]["check_kind"] = "guessed"
+        self.assertTrue(self.validate(bad_kind))
+
+        bad_nv = copy.deepcopy(self.record)
+        bad_nv["not_verified"] = [{"boundary": "live prod"}]  # missing reason
+        self.assertTrue(self.validate(bad_nv))
+
+        # not_verified never excuses a failing check
+        nv_fail = copy.deepcopy(self.record)
+        nv_fail["not_verified"] = ["deferred"]
+        nv_fail["checks"][0]["status"] = "fail"
+        self.assertTrue(self.validate(nv_fail))
+
+        # Conflicting wave numbers
+        bad_wave = copy.deepcopy(self.record)
+        bad_wave["schema_version"] = 2
+        bad_wave["requirements"][0]["wave"] = 2
+        bad_wave["waves"] = [{"wave": 1, "requirements": ["behavior"]}]
+        self.assertTrue(self.validate(bad_wave))
 
 
 if __name__ == "__main__":

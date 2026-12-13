@@ -1,0 +1,22 @@
+{
+  "name": "proof-driven-engineering",
+  "description": "Evidence-gated engineering skill suite for Claude Code: Hybrid Markdown task contracts, 15 orthogonal specialist skills, and deterministic verification tools.",
+  "version": "1.0.0",
+  "author": {
+    "name": "thanhmuefatty07",
+    "url": "https://github.com/thanhmuefatty07"
+  },
+  "homepage": "https://github.com/thanhmuefatty07/proof-driven-engineering",
+  "repository": "https://github.com/thanhmuefatty07/proof-driven-engineering",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "proof-driven-engineering",
+    "verification",
+    "debugging",
+    "security",
+    "systems-performance",
+    "testing",
+    "code-review"
+  ]
+}

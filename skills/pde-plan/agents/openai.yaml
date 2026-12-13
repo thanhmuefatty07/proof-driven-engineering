@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Plan"
+  short_description: "Decompose DAG waves, isolate work, and preserve continuity"
+  default_prompt: "Use $pde-plan to build an acyclic execution wave DAG, partition disjoint file ownership, prepare zero-assumption handoffs, and maintain a compaction-surviving working pin."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Verify"
+  short_description: "Independently verify claims, evidence freshness, and limits"
+  default_prompt: "Use $pde-verify to independently falsify and verify completion claims against fresh extrinsic evidence and report exact limits."
+policy:
+  allow_implicit_invocation: true

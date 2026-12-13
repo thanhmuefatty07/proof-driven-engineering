@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Release"
+  short_description: "Build allowlisted releases and verify per-target receipts"
+  default_prompt: "Use $pde-release to build clean allowlisted artifacts, preserve customized installs, apply atomic updates, and verify per-target receipts."
+policy:
+  allow_implicit_invocation: true

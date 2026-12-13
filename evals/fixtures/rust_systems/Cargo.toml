@@ -1,0 +1,10 @@
+[package]
+name = "rust_systems"
+version = "0.1.0"
+edition = "2021"
+description = "ARM64-verified binary telemetry parser, SPSC ring buffer, and open-loop benchmark fixture"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

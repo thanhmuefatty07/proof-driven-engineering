@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Design"
+  short_description: "Design architecture boundaries, contracts, and trade-offs"
+  default_prompt: "Use $pde-design to clarify specifications, evaluate competing architectures under identical constraints, apply reuse-before-build discipline, and state explicit falsifiers."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Diagnose"
+  short_description: "Trace root causes via infection chains and discriminating tests"
+  default_prompt: "Use $pde-diagnose to isolate the failing domain, trace the Defect->Infection->Failure chain, discriminate rival hypotheses, and backtrack after two failed attempts."
+policy:
+  allow_implicit_invocation: true

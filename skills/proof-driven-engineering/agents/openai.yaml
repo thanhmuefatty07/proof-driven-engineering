@@ -1,6 +1,6 @@
 interface:
   display_name: "Proof-Driven Engineering"
-  short_description: "Route engineering tasks and verify each requested result"
-  default_prompt: "Use $proof-driven-engineering to capture the request, select workflows by outcome and risk, and verify each deliverable against current evidence."
+  short_description: "Triage engineering tasks and route to specialist PDE skills"
+  default_prompt: "Use $proof-driven-engineering to capture authority boundaries, build a task contract, route to specialist skills, and verify every deliverable."
 policy:
   allow_implicit_invocation: true

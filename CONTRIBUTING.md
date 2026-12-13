@@ -1,18 +1,25 @@
 # Contributing
 
 Change a decision rule only for a demonstrated failure or a missing concrete
-requirement. Keep shared rules in the entry point and conditional guidance in
-focused references. Avoid repeating standard knowledge and accumulating rules
-from a single anecdote.
+requirement. Keep shared triage, contract, and authority rules in the thin
+router (`skills/proof-driven-engineering/SKILL.md`), domain procedures in the
+owning specialist (`skills/pde-*/SKILL.md`), and deep reference material in each
+specialist's `references/` folder. Keep frontmatter `description` trigger-only
+(`<= 350` characters, starting with `"Use when "`, zero workflow summaries),
+preserve LF line endings, and avoid accumulating rules from a single anecdote.
 
-Run the checks in [README.md](README.md). For a change to instructions, include a
-realistic behavioral prompt and inspect the consuming agent's actions/artifacts.
-Tests that merely search prose for the desired words do not show instruction
-compliance. For the evidence gate, add a regression that exercises its real
-inputs and failure behavior.
+Run the deterministic validation checks in [README.md](README.md#validate-a-checkout),
+including `scripts/build_skills.py --check-plugins` and
+`benchmarks/harness.py --selftest` / `--validate-routing`. For instruction or
+routing changes, exercise realistic behavioral or blinded routing prompts and
+inspect the consuming agent's actual actions and artifacts. Tests that merely
+grep prose do not prove instruction compliance. For CLI or harness changes, add
+regressions that exercise real inputs and failure paths.
 
-Use [the evaluation protocol](evals/README.md) for comparative claims. Report
-failures and limits as well as successes; keep raw traces and measurements private.
-Never include real credentials, user data, machine paths, or proprietary code.
-Submit small coherent diffs and preserve upstream attribution when incorporating
-material under a compatible license.
+Use [the evaluation protocol](evals/README.md) and
+[benchmark harness](benchmarks/README.md) for comparative claims. Report
+regressions, noise-floor ties, and explicit `NOT VERIFIED` limits alongside
+wins; keep raw traces, model transcripts, and local machine paths private in
+ignored `.local/`. Never commit real credentials, user data, local paths, or
+proprietary code. Submit small coherent diffs and preserve upstream attribution
+in [SOURCES.md](SOURCES.md) when referencing material under a compatible license.

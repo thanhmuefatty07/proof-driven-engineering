@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "./hooks/run-hook.cmd session-start"
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "./hooks/run-hook.cmd pre-compact"
+      }
+    ]
+  }
+}

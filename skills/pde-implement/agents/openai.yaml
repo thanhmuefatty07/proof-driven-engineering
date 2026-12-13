@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / Implement"
+  short_description: "Implement minimal complete changes and update all callers"
+  default_prompt: "Use $pde-implement to trace all callers, apply the reuse ladder for the smallest complete change, preserve safeguards, and exercise the built consumer."
+policy:
+  allow_implicit_invocation: true

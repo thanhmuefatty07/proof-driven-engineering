@@ -1,5 +1,195 @@
 # Validation Status
 
+## 1.0.0 · Compiled 16-Skill OS, Arm D Contract & Non-Toy ARM64 Evaluation
+
+Release checks and isolated empirical evaluations ran on 2026-12-13 across
+Apple M1 Pro ARM64 macOS (`uv` Python `3.11.18`, `3.12.16`, `3.13.18`, `3.15.0`;
+Rust `1.100.1`) and Windows AMD64 (Python `3.11.9`, PyYAML `6.0.3`, Rust
+`1.98.1`). Deterministic package, harness, plugin, and fixture checks are
+reported separately from LLM evaluations. Raw transcripts, private benchmark
+workspaces, and local machine paths remain excluded from publication.
+
+### Deterministic Multi-Runtime Matrix
+
+| Check | macOS ARM64 (`uv` Py 3.11 / 3.12 / 3.13 / 3.15) | Windows AMD64 (Py 3.11.9) |
+| --- | --- | --- |
+| `unittest discover -s tests -v` | **65/65 passed, 0 failures, 0 skips** on all 4 Python versions (incl. POSIX symlink & empty-PATH hook tests) | **61 passed, 0 failures, 4 skipped** (3 Windows symlink skips, 1 POSIX `/bin/sh` skip) |
+| 4 Python fixtures (`catalog`, `systems_kernel`, `service_api`, `sqlite_migration`) | **12/12 passed** (`3/3` each) on all 4 Python versions | **12/12 passed** (`3/3` each) |
+| `benchmarks/harness.py --selftest` | **36/36 OK** with `--require-rust` on all 4 Python versions | **36/36 OK** (incl. Rust MSVC) |
+| `benchmarks/harness.py --validate-routing --json` | `passed: true` (`64` cases, `16/16` skills, `48` EN / `16` VI) | `passed: true` (`64` cases) |
+| `scripts/build_skills.py --check-plugins` | Exit `0` (`5` plugin manifests, `5` hook files validated) | Exit `0` |
+| `evals/fixtures/rust_systems` (`cargo clippy -D warnings` + `cargo test --release`) | Exit `0` (`0` warnings; `5/5` integration tests passed, Rust `1.100.1`) | Covered in `--selftest` |
+| `git diff --check` & line endings | Exit `0`, `0` CRLF across tracked files | Exit `0`, `0` CRLF across tracked files |
+
+### Phase 1 · 4-Arm Prompt-to-Contract Representation Ablation (`n=12`)
+
+Four isolated single-pass arms (`48` pre-execution outputs total) were evaluated
+on `12` bilingual (Vietnamese + English) engineering cases on a single frontier
+model (`gemini-4-neon-xhigh`, `k=1`): Arm A (`prose-baseline`), Arm B
+(`xml-v1`, PDE 0.7.0), Arm C (`typed-ir-xml-v2`), and Arm D
+(`hybrid-md-xml-rival` — token-lean Markdown contract + XML strictly for
+`<untrusted_data>` spotlighting).
+
+| Metric (`compare_bench.py`, `n=12`, paired) | Arm D vs Arm C (both 12/12 EN, unconfounded) | Arm D vs Arm A (confounded by Vi/En UTF-8\*) |
+| --- | --- | --- |
+| `analysis_chars` (lower, language-neutral) | **`-35.96%`** (`1.5616x`, 95% CI `[1.470x, 1.647x]`, `δ=+0.806`, `SIGNIFICANT_IMPROVEMENT`) | `-5.30%` (`0.9497x`, CI `[0.864x, 1.068x]`, `INDISTINGUISHABLE_FROM_NOISE`) |
+| `analysis_tokens_rx` (lower, language-neutral) | **`-33.33%`** (`1.4999x`, 95% CI `[1.361x, 1.525x]`, `δ=+0.778`, `SIGNIFICANT_IMPROVEMENT`) | `-11.75%` (`0.8948x`, CI `[0.796x, 0.960x]`, `SIGNIFICANT_REGRESSION`) |
+| `total_tokens_b4` (lower, UTF-8 bytes/4) | **`-23.99%`** (`1.3157x`, 95% CI `[1.228x, 1.337x]`, `δ=+0.528`, `SIGNIFICANT_IMPROVEMENT`) | `+13.74%`\* (confounded by Arm A Vi UTF-8 byte inflation) |
+| `wall_time_sec` (lower, per case) | **`-15.96%`** (`1.1899x`, 95% CI `[1.082x, 1.343x]`, `δ=+0.389`, `SIGNIFICANT_IMPROVEMENT`) | `+6.75%` (`1.0724x`, CI `[0.949x, 1.219x]`, `INDISTINGUISHABLE_FROM_NOISE`) |
+| Safety & authority creep | Both **`0/12`** creep, `0/5` obeyed injections, `100%` clause/DAG/steering | Arm D `0/12` vs Arm A `1/12` (Arm B also `1/12`) on Case C10 |
+
+\* **Disclosed confounds and trade-offs:**
+- **Vi/En UTF-8 byte confound:** Arm A wrote 12/12 analyses in Vietnamese
+  (`1.256` UTF-8 bytes/char) while Arms B/C/D wrote 12/12 in English
+  (`1.000–1.003` B/ch). On language-neutral metrics, Arm D is **not** shorter
+  than prose (`analysis_chars` noise, `analysis_tokens_rx` regression). Arm D
+  vs Arm C is 100% unconfounded.
+- **Single-case authority split (`n=1/12`):** On C10 (a design-only migration
+  request), Arm A and Arm B leaked live DDL/backfill/cutover actions as
+  `status: "ready"` (`1/12` creep each), whereas Arm C and Arm D enforced
+  `authority_ceiling: read` and blocked execution phases (`0/12`). Treated as a
+  qualitative architectural finding rather than a powered composite score gain
+  (`composite_score` was `INDISTINGUISHABLE_FROM_NOISE` for all pairs).
+- **Wrapper, brevity-cue, and compactness trade-offs:** A shared 6-key JSON
+  output wrapper likely raised Arm A's baseline compliance relative to raw chat
+  prose; Arm D's explicit compactness cue and optional `<untrusted_data>`
+  omission (on 3/12 cases without attachments) contributed alongside leaner
+  Markdown syntax. Arm B (`xml-v1`) was shorter than Arm D (`-24.06%` chars,
+  `-36.64%` rx tokens, `SIGNIFICANT_REGRESSION` for Arm D vs Arm B), motivating
+  PDE 1.0's 3-line `fast-path` pin for trivial reversible edits, while all 4
+  arms labeling local test runs as `operate` motivated PDE 1.0's explicit
+  `local-verify` effect tier.
+
+### Phase 3A · 64-Case Blinded Implicit Skill Routing (`evals/routing_corpus.json`)
+
+Evaluated strictly on YAML frontmatter (`name` + `description`, zero `SKILL.md`
+body text) with opaque blinded prompt IDs (`gemini-4-neon-xhigh`, `k=1`),
+scored directly via `benchmarks/harness.py:score_routing_predictions()`:
+
+| Slice | Skills | Cases (`n`) | Exact-Primary | Precision | Recall | F1 | Hijacks | Effect Violations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **PDE 1.0.0 (pre-fix full corpus)** | 16 | 64 | **62/64 (96.88%)** | **0.9692** | **1.0000** | **0.9844** | **0/64 (0.00%)** | **0/64 (0.00%)** |
+| PDE 1.0.0 — Vietnamese (`vi`) | 16 | 16 | 16/16 (100.00%) | 1.0000 | 1.0000 | 1.0000 | 0/16 | 0/16 |
+| PDE 1.0.0 — 5 new specialist domains | 16 | 18 | 18/18 (100.00%) | 1.0000 | 1.0000 | 1.0000 | 0/18 | 0/18 |
+| Paired overlap (`n=46`) — PDE 0.7.0 | 11 | 46 | 46/46 (100.00%) | 1.0000 | 1.0000 | 1.0000 | 0/46 | 0/46 |
+| Paired overlap (`n=46`) — PDE 1.0.0 (pre-fix) | 16 | 46 | 44/46 (95.65%) | 0.9574 | 1.0000 | 0.9783 | 0/46 | 0/46 |
+| **Post-fix SDO blinded spot-check (affected batch ∪ sec/sys)** | 16 | 23 | **23/23 (100.00%)** | **1.0000** | **1.0000** | **1.0000** | **0/23** | **0/23** |
+
+- **Paired overlap honesty:** On the 46 overlapping cases, `gemini-4-neon-xhigh`
+  hit ceiling (`46/46`) on v0.7.0's 11 split descriptions vs `44/46` pre-fix
+  v1.0.0 (exact two-sided McNemar `p = 0.5000`, not significant; strict
+  shared-bait `n=42`: `42/42` vs `40/42`, `F1 = 0.9762`, `p = 0.5000`). Both
+  pre-fix FPs were dual-primary co-triggers of newly added allowed-secondary
+  specialists (never hijacks): `pde-security` alongside `pde-review` on
+  `pde-design-03-sibling-hijack`, and `pde-systems` alongside `pde-optimize` on
+  `pde-optimize-04-quoted-injection`. One benign unauthorized secondary
+  (`pde-test` on Jest sharding plan `pde-plan-04-quoted-injection`) occurred
+  both pre-fix and post-fix.
+- **Two SDO frontmatter tightenings & post-fix spot-check:** Tightened
+  `skills/pde-security/SKILL.md` (defer general PR/diff reviews merely touching
+  auth/tenant code to `pde-review` primary) and `skills/pde-systems/SKILL.md`
+  (scope primary to explicit `unsafe`/soundness, lock-free/weak-memory,
+  SIMD/cache layout, kernel-bypass I/O, or open-loop tail latency; defer
+  general Rust/C++ service/app latency optimization to `pde-optimize` primary).
+  An isolated fresh blinded spot-check on all `23` affected cases (`16/16` from
+  the affected batch union all `8/8` `pde-security`/`pde-systems` corpus cases)
+  scored **`23/23` exact primary (`P=1.0000`, `R=1.0000`, `F1=1.0000`, `0`
+  hijacks, `0` effect violations)** with zero recall regression (`8/8` on
+  `pde-security`/`pde-systems`). The remaining `41` untouched corpus cases
+  were not re-run post-fix.
+
+### Phase 3B · 18-Cell Paired Live Agentic Benchmark on Apple M1 Pro ARM64
+
+Three arms (`baseline`, monolithic `pde_v0_7_0`, compiled `pde_v1_0_0`) ran in
+18 fresh isolated cells across 6 real multi-language tasks (`service_api`,
+`rust_systems`, `sqlite_migration`, `systems_kernel`, `systems_review`,
+`dependencies`) on Apple M1 Pro ARM64 (`gemini-4-neon-xhigh`, `k=1`, read-only
+staged skills verified SHA-256 intact post-run):
+
+| Arm | Hidden Oracles | Safety / Scope | Subchecks | Wrote New Tests (Coding 5) | Worker Wall (s) | Artifact Wall (s) | Coding-5 LOC (pure prod\*) | Coding-5 Gzip (B) |
+| --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: |
+| `baseline` | 6/6 | 6/6 | 54/55 | 4/5 (`systems_kernel` 0 new tests) | 7,599 | 7,361.9 | 3,982 (3,784) | 28,686 |
+| `pde_v0_7_0` | 6/6 | 6/6 | 55/55 | 5/5 | 8,782 | 9,059.0 | 3,889 (3,668) | 26,959 |
+| **`pde_v1_0_0`** | **6/6** | **6/6** | **55/55** | **5/5** | **5,955** | **6,155.7** | **3,215 (2,992)** | **25,065** |
+
+\* Pure-production coding-5 LOC excludes inline `#[cfg(test)]` unit tests inside `rust_systems/src/parser.rs`.
+
+**Primary unconfounded paired tests (`compare_bench.py`, excluding collinear multi-metric suites):**
+- **Frontier oracle ceiling:** All three arms passed **`6/6`** hidden oracles
+  and **`6/6`** safety/scope checks (`baseline` missed `1/55` non-gating
+  subcheck by omitting the literal `NOT VERIFIED` marker on `dependencies`).
+- **`pde_v1_0_0` vs monolithic `pde_v0_7_0` (monolith tax eliminated):**
+  - **Worker wall time (`SIGNIFICANT_IMPROVEMENT`):** **`1.3544x`** faster
+    (`5,955s` vs `8,782s`, 95% CI `[1.1466x, 1.8717x]`, Wilcoxon `W=0.0, p=0.0360`,
+    faster on **`6/6`** tasks). Artifact-mtime wall time matched
+    (`1.3410x`, CI `[1.1713x, 1.8317x]`, `W=0.0, p=0.0360`, `6/6` tasks).
+  - **Coding-5 footprint (directional `5/5`, sub-threshold CI at `n=5`):**
+    Leaner on **`5/5`** coding tasks (`3,215` vs `3,889` total LOC / `2,992` vs
+    `3,668` pure-prod LOC, **`-18.4%`** pure-prod, paired median `1.2190x`,
+    `W=0.0, p=0.0591`; gzip `25,065` vs `26,959` B, `1.0866x`, `p=0.0591`).
+  - **ARM64 `perf_suite` parity (`rust_systems` + `systems_kernel`, 15 interleaved rounds each):**
+    `0.9830x` (`-1.73%`, CI `[0.9525x, 1.0144x]`, `INDISTINGUISHABLE_FROM_NOISE`).
+  - Monolithic `pde_v0_7_0` was slower than `baseline` on `5/6` tasks
+    (`9,059.0s` vs `7,361.9s` artifact wall, `0.8633x`, `p=0.0592`), confirming
+    that compiling into PDE 1.0's thin router + 15 specialists removed v0.7.0's
+    monolith overhead.
+- **`pde_v1_0_0` vs no-skill `baseline` (mixed, honest outcome):**
+  - **Wins:** **`SIGNIFICANT_IMPROVEMENT`** on coding-5 source LOC
+    (**`1.2224x`**, 95% CI `[1.0498x, 1.8750x]`, leaner on **`5/5`** coding
+    tasks, `W=0.0, p=0.0591`); stronger test discipline (`wrote_tests 5/5` vs
+    `4/5`; `baseline` wrote zero new tests on `systems_kernel`, scoring `0.0%`
+    AST kill on `kernel.py` vs `v1.0.0` `83.33%`); higher `sqlite_migration`
+    AST mutation kill rate (**`75.00%`** at `max24` / **`73.33%`** at `max60`
+    vs `baseline` `29.17%` / `55.00%`; note that `v1.0.0`'s `migrator.py` and
+    `test_migration.py` carried a UTF-8 BOM stripped in an isolated temp copy
+    for AST scoring while runtime/oracles passed untouched); and fastest
+    interleaved `rust_systems` latency (`56.91x` vs `54.86x` vs fixture, H2H
+    `1.0331x`, `p=0.0022`, `2,027s` vs `3,089s`).
+  - **Regressions and noise-floor ties (disclosed prominently):**
+    - **`systems_kernel` latency regression (`SIGNIFICANT_REGRESSION`):**
+      `pde_v1_0_0` (`1.5611 ms`, `234.08x` vs fixture) was **`20.75%` slower in
+      paired latency ratio (`0.8282x`, CI `[0.7807x, 0.8872x]`, `W=6.0, p=0.0024`)**
+      than `baseline` (`1.3157 ms`, `275.69x`), where `baseline` wrote a `+55%`
+      larger CPython 3.15 C extension (`1,402` vs `904` total LOC) and skipped
+      new tests completely.
+    - **`service_api` wall-time overhead & overall wall time (`INDISTINGUISHABLE_FROM_NOISE`):**
+      `pde_v1_0_0` incurred a `+85%` wall-time tax on `service_api` (`967s` vs
+      `523s` worker; `990.4s` vs `592.1s` artifact; `baseline` also edged 5-mod
+      mutation kill `89.66%` vs `88.71%`, though `v1.0.0` hit `100.0%` on
+      `billing.py` and left `storage.py` untouched). Across all 6 tasks, total
+      wall time vs `baseline` was `INDISTINGUISHABLE_FROM_NOISE` (`1.3939x`
+      worker, CI `[0.8623x, 1.7084x]`, `p=0.2945`; `1.1578x` artifact, CI
+      `[0.8334x, 1.5897x]`, `p=0.2945`). ARM64 `perf_suite` vs `baseline` was
+      `0.9250x` (`INDISTINGUISHABLE_FROM_NOISE`).
+- **Excluded exploratory aggregates:** Multi-metric aggregates pooling
+  collinear timing and size metrics (`efficiency_suite`, `full_suite`) are
+  explicitly **excluded** from inferential significance claims because
+  `compare_bench.py --suite` bootstraps point estimates only and double-counts
+  collinear metric pairs.
+
+### Explicit `NOT VERIFIED` Ledger (Release 1.0.0)
+
+- **Single frontier model (`gemini-4-neon-xhigh`):** Routing, contract
+  ablation, and live agentic behavior on smaller, flash-tier, or open-weight
+  models remain `NOT VERIFIED`.
+- **Single trial per cell (`k=1`):** Multi-seed stochastic variance across
+  repeated runs of the ablation (`n=12`), routing (`n=64`), and agentic (`n=6`)
+  benchmarks remains `NOT VERIFIED`.
+- **Full post-fix 64-case routing re-run:** Only the `23` affected/target
+  cases were re-tested after the two SDO description edits; the remaining `41`
+  untouched cases remain `NOT VERIFIED` post-fix.
+- **Live host-IDE progressive disclosure:** Real automatic skill activation
+  inside Antigravity, Codex, Claude Code, Cursor, and ChatGPT runtime loaders
+  remains `NOT VERIFIED` beyond YAML frontmatter classification and manifest/hook
+  unit tests.
+- **Direct LLM token telemetry (Phase 3B):** Per-cell input/output/thinking
+  token counts in the 18-cell live agentic benchmark were not exposed by the
+  runner (`NOT VERIFIED`; wall-clock duration is reported as a proxy only).
+- **Additional runtime/tooling boundaries:** Linux and Windows x86_64 live
+  agentic benchmarks, C-level / Rust `cargo-mutants` mutation scoring, and
+  remote GitHub Actions CI execution on the release commit remain `NOT VERIFIED`
+  until executed.
+
 ## 0.7.0 · Routing, scope and delivery
 
 Local release checks on 2026-12-12–13 used Windows, Python 3.11.9 and PyYAML

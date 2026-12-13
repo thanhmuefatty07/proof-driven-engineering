@@ -1,0 +1,183 @@
+#!/bin/sh
+# Optional fail-open PreCompact hook for Proof-Driven Engineering (PDE 1.0).
+# Emits preserved <working_pin> from .local/pde-pin.md when present, or a compact pin reminder.
+# Pure POSIX sh builtins only (empty-PATH safe, zero external binaries).
+
+set -eu
+
+emit_json() {
+  trap '' PIPE
+  printf "$@" 2>/dev/null || true
+}
+
+emit_platform_payload() {
+  if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
+    emit_json '{\n  "additional_context": "%s"\n}\n' "$1"
+  elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
+    emit_json '{\n  "hookSpecificOutput": {\n    "hookEventName": "PreCompact",\n    "additionalContext": "%s"\n  }\n}\n' "$1"
+  else
+    emit_json '{\n  "additionalContext": "%s"\n}\n' "$1"
+  fi
+}
+
+replace_all() {
+  rest=$1
+  out=""
+  while :; do
+    case "$rest" in
+      *"$2"*)
+        out="${out}${rest%%"$2"*}$3"
+        rest=${rest#*"$2"}
+        ;;
+      *)
+        escaped="${out}${rest}"
+        break
+        ;;
+    esac
+  done
+}
+
+truncate_to_len() {
+  src=$1
+  limit=$2
+  if [ "${#src}" -le "$limit" ]; then
+    truncated_str=$src
+    return
+  fi
+  if [ "$limit" -le 0 ]; then
+    truncated_str=""
+    return
+  fi
+  # Build a ?-wildcard mask of exact length $limit in O(log limit) pure shell ops.
+  mask=""
+  rem=$limit
+  q="?"
+  while [ "$rem" -gt 0 ]; do
+    if [ $((rem % 2)) -eq 1 ]; then
+      mask="${mask}${q}"
+    fi
+    rem=$((rem / 2))
+    if [ "$rem" -gt 0 ]; then
+      q="${q}${q}"
+    fi
+  done
+  suffix=${src#$mask}
+  truncated_str=${src%"$suffix"}
+}
+
+escape_control_char() {
+  oct=$1
+  rep=$2
+  if [ -n "${BASH_VERSION:-}" ]; then
+    printf -v ch "\\$oct" 2>/dev/null || return 0
+  else
+    ch=$(printf "\\$oct" 2>/dev/null || true)
+  fi
+  [ -n "$ch" ] || return 0
+  case "$escaped" in
+    *"$ch"*) replace_all "$escaped" "$ch" "$rep" ;;
+  esac
+}
+
+escape_json_text() {
+  escaped=$1
+  replace_all "$escaped" '\' '\\'
+  replace_all "$escaped" '"' '\"'
+  replace_all "$escaped" "$tab" '\t'
+  replace_all "$escaped" "$nl" '\n'
+  # Escape all remaining RFC 8259 disallowed ASCII control chars (0x01-0x1f).
+  escape_control_char 010 '\b'
+  escape_control_char 014 '\f'
+  escape_control_char 015 '\r'
+  escape_control_char 001 '\u0001'
+  escape_control_char 002 '\u0002'
+  escape_control_char 003 '\u0003'
+  escape_control_char 004 '\u0004'
+  escape_control_char 005 '\u0005'
+  escape_control_char 006 '\u0006'
+  escape_control_char 007 '\u0007'
+  escape_control_char 013 '\u000b'
+  escape_control_char 016 '\u000e'
+  escape_control_char 017 '\u000f'
+  escape_control_char 020 '\u0010'
+  escape_control_char 021 '\u0011'
+  escape_control_char 022 '\u0012'
+  escape_control_char 023 '\u0013'
+  escape_control_char 024 '\u0014'
+  escape_control_char 025 '\u0015'
+  escape_control_char 026 '\u0016'
+  escape_control_char 027 '\u0017'
+  escape_control_char 030 '\u0018'
+  escape_control_char 031 '\u0019'
+  escape_control_char 032 '\u001a'
+  escape_control_char 033 '\u001b'
+  escape_control_char 034 '\u001c'
+  escape_control_char 035 '\u001d'
+  escape_control_char 036 '\u001e'
+  escape_control_char 037 '\u001f'
+}
+
+pin_file="${PDE_PIN_FILE:-.local/pde-pin.md}"
+nl='
+'
+tab='	'
+max_lines=64
+max_chars=2048
+
+pin_body=""
+if [ -f "$pin_file" ] && [ -r "$pin_file" ]; then
+  if [ -n "${BASH_VERSION:-}" ]; then
+    printf -v cr '\r' 2>/dev/null || cr=""
+  else
+    cr=$(printf '\r' 2>/dev/null || true)
+  fi
+  line_count=0
+  char_count=0
+  truncated=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -n "$cr" ]; then
+      line=${line%"$cr"}
+    fi
+    line_count=$((line_count + 1))
+    if [ "$line_count" -gt "$max_lines" ]; then
+      truncated=1
+      break
+    fi
+    sep_cost=0
+    if [ -n "$pin_body" ]; then
+      sep_cost=1
+    fi
+    remain=$((max_chars - char_count - sep_cost))
+    if [ "$remain" -le 0 ]; then
+      truncated=1
+      break
+    fi
+    if [ "${#line}" -gt "$remain" ]; then
+      truncate_to_len "$line" "$remain"
+      line=$truncated_str
+      truncated=1
+    fi
+    if [ -z "$pin_body" ]; then
+      pin_body=$line
+    else
+      pin_body="${pin_body}${nl}${line}"
+    fi
+    char_count=$((char_count + sep_cost + ${#line}))
+    if [ "$truncated" -eq 1 ]; then
+      break
+    fi
+  done < "$pin_file" 2>/dev/null || pin_body=""
+  if [ "$truncated" -eq 1 ] && [ -n "$pin_body" ]; then
+    pin_body="${pin_body}${nl}[pin truncated at budget]"
+  fi
+fi
+
+if [ -n "$pin_body" ]; then
+  escape_json_text "$pin_body"
+  payload="PDE PreCompact recovery: preserve this active <working_pin> verbatim across compaction and reconcile authoritative files before any next effect:\\n\\n${escaped}"
+else
+  payload='PDE PreCompact recovery: preserve a compact <working_pin> across compaction containing the active Goal, authority_ceiling (`read` | `local-verify` | `edit` | `operate` | `publish`), explicit Exclusions and negations, exact versions/units/thresholds, DAG wave statuses and blockers, and contract_sha256 if compiled. Re-read authoritative files and reconcile live state before mutating.'
+fi
+
+emit_platform_payload "$payload"
+exit 0

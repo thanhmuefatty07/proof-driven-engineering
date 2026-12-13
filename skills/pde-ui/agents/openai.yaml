@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE / UI"
+  short_description: "Verify rendered interfaces, journeys, layout, and WCAG a11y"
+  default_prompt: "Use $pde-ui to verify real user journeys, async edge states, responsive layout, and WCAG accessibility with honest layer reporting."
+policy:
+  allow_implicit_invocation: true

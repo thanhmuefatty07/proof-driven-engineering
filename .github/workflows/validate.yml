@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   validate:
-    timeout-minutes: 5
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -29,7 +29,19 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements-dev.txt
-      - run: python -m unittest discover -s tests -v
-      - run: python -m unittest discover -s evals/fixtures/catalog -v
-      - run: python -m unittest discover -s evals/fixtures/systems_kernel -v
+      - run: python -B -m unittest discover -s tests -v
+      - run: python -B -m unittest discover -s evals/fixtures/catalog -v
+      - run: python -B -m unittest discover -s evals/fixtures/systems_kernel -v
+      - run: python -B -m unittest discover -s evals/fixtures/service_api -v
+      - run: python -B -m unittest discover -s evals/fixtures/sqlite_migration -v
+      - run: python -B benchmarks/harness.py --selftest
+      - run: python -B benchmarks/harness.py --validate-routing --json
+      - run: python -B scripts/build_skills.py --check-plugins
+      - name: Dry-build standalone router and 16-skill suite archives
+        run: >-
+          python -B -c "import subprocess, sys, tempfile; td = tempfile.TemporaryDirectory(prefix='pde-ci-build-');
+          p = td.name;
+          subprocess.run([sys.executable, '-B', 'scripts/build_skills.py', p + '/router', '--zip'], check=True);
+          subprocess.run([sys.executable, '-B', 'scripts/build_skills.py', p + '/suite', '--suite', '--zip'], check=True);
+          td.cleanup()"
       - run: git diff --check
