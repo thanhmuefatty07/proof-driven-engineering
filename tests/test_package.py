@@ -34,8 +34,10 @@ SPECIALISTS = (
     "pde-operate",
     "pde-release",
     "pde-verify",
+    "pde-check-skill",
 )
 ALL_SKILLS = ("proof-driven-engineering", *SPECIALISTS)
+V1_V2_ALL_SKILLS = ("proof-driven-engineering", *(s for s in SPECIALISTS if s != "pde-check-skill"))
 
 
 def _has_git_rev(rev: str) -> bool:
@@ -60,14 +62,10 @@ def _git_checkout_skill(rev: str, target: Path) -> None:
         dest.write_bytes(subprocess.check_output(["git", "show", f"{rev}:{line}"], cwd=ROOT))
 
 
-def _install_git_v1_0_0(skills_root: Path, suite: bool) -> None:
-    scripts_dir = str(ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import build_skills
-
+def _install_git_release(rev: str, skills_root: Path, suite: bool) -> None:
+    """Archive skills + scripts/build_skills.py from historical rev and run THAT rev's builder."""
     raw_tar = subprocess.check_output(
-        ["git", "archive", "--format=tar", "f953e49", "skills"],
+        ["git", "archive", "--format=tar", rev, "skills", "scripts/build_skills.py"],
         cwd=ROOT,
     )
     with tempfile.TemporaryDirectory() as extract_tmp:
@@ -84,19 +82,16 @@ def _install_git_v1_0_0(skills_root: Path, suite: bool) -> None:
                 extracted = archive.extractfile(member)
                 assert extracted is not None
                 dest.write_bytes(extracted.read())
-        v1_skills = extract_root / "skills"
+        out_dir = extract_root / "built"
+        cmd = [sys.executable, "-B", str(extract_root / "scripts/build_skills.py"), str(out_dir)]
+        if suite:
+            cmd.append("--suite")
+        proc = subprocess.run(cmd, cwd=extract_root, capture_output=True, text=True, timeout=20, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Historical build_skills.py at {rev} failed: {proc.stderr}")
         skills_root.mkdir(parents=True, exist_ok=True)
-        with contextlib.redirect_stdout(io.StringIO()):
-            if suite:
-                for name, payload in build_skills.suite_resources(skills_dir=v1_skills).items():
-                    build_skills.export(skills_root, name, payload, archive=False)
-            else:
-                build_skills.export(
-                    skills_root,
-                    build_skills.ROUTER_SKILL,
-                    build_skills.resources(skills_dir=v1_skills),
-                    archive=False,
-                )
+        for item in sorted(out_dir.iterdir()):
+            item.rename(skills_root / item.name)
 
 
 class PackageTests(unittest.TestCase):
@@ -105,9 +100,9 @@ class PackageTests(unittest.TestCase):
         _, frontmatter, body = text.split("---", 2)
         metadata = yaml.safe_load(frontmatter)
         self.assertEqual(metadata["name"], SKILL.name)
-        self.assertEqual(metadata["metadata"]["version"], "2.0.0")
+        self.assertEqual(metadata["metadata"]["version"], "3.0.0")
         self.assertIsInstance(metadata["description"], str)
-        self.assertTrue(0 < len(metadata["description"]) <= 195)
+        self.assertTrue(0 < len(metadata["description"]) <= 130)
         self.assertTrue(body.strip())
 
     def test_ui_metadata_enables_automatic_discovery(self):
@@ -152,6 +147,9 @@ class PackageTests(unittest.TestCase):
                 self.assertIn("proof-driven-engineering/scripts/task_contract.py", names)
                 self.assertIn("proof-driven-engineering/scripts/check_evidence.py", names)
                 self.assertIn("proof-driven-engineering/scripts/compare_bench.py", names)
+                self.assertIn("proof-driven-engineering/scripts/pde_recon.py", names)
+                self.assertIn("proof-driven-engineering/scripts/pde_audit.py", names)
+                self.assertIn("proof-driven-engineering/scripts/pde_check_skill.py", names)
                 for spec in SPECIALISTS:
                     self.assertIn(f"proof-driven-engineering/references/specialists/{spec}.md", names)
                 # Extract standalone archive alone (no sibling skills) and run task_contract.py
@@ -220,6 +218,10 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(actual_scripts, ["compare_bench.py"])
                 elif spec == "pde-verify":
                     self.assertEqual(actual_scripts, ["check_evidence.py", "task_contract.py"])
+                elif spec in ("pde-review", "pde-security"):
+                    self.assertEqual(actual_scripts, ["pde_audit.py", "pde_recon.py"])
+                elif spec == "pde-check-skill":
+                    self.assertEqual(actual_scripts, ["pde_check_skill.py"])
                 else:
                     self.assertEqual(actual_scripts, [])
 
@@ -310,10 +312,7 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(proc2.returncode, 1)
                 self.assertEqual(custom_file.read_bytes(), b"customized pde-verify")
 
-    def test_installer_seamless_upgrade_from_v1_0_0_router_and_suite(self):
-        if not _has_git_rev("f953e49"):
-            self.skipTest("f953e49 not available in shallow clone")
-
+    def test_installer_seamless_upgrade_from_v1_0_0_and_v2_0_0_and_claude_host(self):
         scripts_dir = str(ROOT / "scripts")
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
@@ -322,97 +321,130 @@ class PackageTests(unittest.TestCase):
 
         installer = [sys.executable, "-B", str(ROOT / "scripts/update_local.py")]
 
-        # 1. Clean v1.0.0 (f953e49) standalone router -> v2.0.0 standalone router & v2.0.0 --suite
-        for upgrade_suite in (False, True):
-            with self.subTest(from_v1="router", to_suite=upgrade_suite), tempfile.TemporaryDirectory() as tmp:
+        # 0. New 'claude' host (~/.claude/skills): dry-run, --apply, --suite --apply, customize refusal
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+            claude_skills = home / ".claude/skills"
+            self.assertEqual(
+                subprocess.run([*installer, "claude"], env=env, cwd=tmp, capture_output=True, timeout=20).returncode,
+                0,
+            )
+            self.assertFalse(claude_skills.exists())
+            res_c = subprocess.run(
+                [*installer, "claude", "--apply"], env=env, cwd=tmp, capture_output=True, timeout=20
+            )
+            self.assertEqual(res_c.returncode, 0, res_c.stderr)
+            self.assertTrue((claude_skills / SKILL.name / "scripts/pde_audit.py").is_file())
+            res_cs = subprocess.run(
+                [*installer, "claude", "--suite", "--apply"], env=env, cwd=tmp, capture_output=True, timeout=20
+            )
+            self.assertEqual(res_cs.returncode, 0, res_cs.stderr)
+            self.assertEqual({p.name for p in claude_skills.iterdir()}, set(ALL_SKILLS))
+            tamper = claude_skills / "pde-check-skill/SKILL.md"
+            tamper.write_bytes(tamper.read_bytes() + b"\n")
+            self.assertEqual(
+                subprocess.run(
+                    [*installer, "claude", "--suite", "--apply"], env=env, cwd=tmp, capture_output=True, timeout=20
+                ).returncode,
+                1,
+            )
+
+        for rev, label in (("f953e49", "v1.0.0"), ("8ed8cf7a", "v2.0.0")):
+            if not _has_git_rev(rev):
+                continue
+
+            # 1. Clean router -> v3.0.0 standalone router & v3.0.0 17-skill --suite
+            for upgrade_suite in (False, True):
+                with self.subTest(from_rev=label, from_kind="router", to_suite=upgrade_suite), tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp).resolve()
+                    skills_root = home / ".agents/skills"
+                    _install_git_release(rev, skills_root, suite=False)
+                    env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+                    cmd = [*installer, "codex", "--apply"]
+                    if upgrade_suite:
+                        cmd.insert(-1, "--suite")
+                    proc = subprocess.run(cmd, env=env, cwd=tmp, capture_output=True, timeout=20)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(
+                        (skills_root / SKILL.name / "SKILL.md").read_bytes(),
+                        (SKILL / "SKILL.md").read_bytes(),
+                    )
+                    backups = list((home / ".agents").glob(".pde-upgrade-*/previous/proof-driven-engineering"))
+                    self.assertEqual(len(backups), 1)
+                    self.assertEqual(list((home / ".agents/skills").glob(".pde-upgrade-*")), [])
+                    if upgrade_suite:
+                        self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
+                    else:
+                        self.assertTrue(
+                            (skills_root / SKILL.name / "references/specialists/pde-check-skill.md").is_file()
+                        )
+
+            # 2. Clean 16-skill --suite -> v3.0.0 17-skill --suite (backs up 16, creates pde-check-skill)
+            with self.subTest(from_rev=label, from_kind="suite", to_suite=True), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp).resolve()
                 skills_root = home / ".agents/skills"
-                _install_git_v1_0_0(skills_root, suite=False)
+                _install_git_release(rev, skills_root, suite=True)
                 env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
-                cmd = [*installer, "codex", "--apply"]
-                if upgrade_suite:
-                    cmd.insert(-1, "--suite")
-                proc = subprocess.run(cmd, env=env, cwd=tmp, capture_output=True, timeout=20)
+                proc = subprocess.run(
+                    [*installer, "codex", "--suite", "--apply"],
+                    env=env,
+                    cwd=tmp,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
+                expected_suite = build_skills.suite_resources()
+                for name, payload in expected_suite.items():
+                    self.assertEqual(
+                        update_local.inventory(skills_root / name),
+                        update_local.digest(payload),
+                        f"{name} digest mismatch after {label} -> v3.0.0 --suite upgrade",
+                    )
+                backup_dirs = list((home / ".agents").glob(".pde-upgrade-*/previous"))
+                self.assertEqual(len(backup_dirs), 1)
+                self.assertEqual({p.name for p in backup_dirs[0].iterdir()}, set(V1_V2_ALL_SKILLS))
+                self.assertEqual(list(skills_root.glob(".pde-upgrade-*")), [])
+
+            # 3. Clean 16-skill --suite with 1-byte specialist customization refused atomically
+            with self.subTest(from_rev=label, from_kind="suite_tampered"), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                skills_root = home / ".agents/skills"
+                _install_git_release(rev, skills_root, suite=True)
+                target_file = skills_root / "pde-security/SKILL.md"
+                target_file.write_bytes(target_file.read_bytes() + b" ")
+                before_digests = {name: update_local.inventory(skills_root / name) for name in V1_V2_ALL_SKILLS}
+                env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+                proc = subprocess.run(
+                    [*installer, "codex", "--suite", "--apply"],
+                    env=env,
+                    cwd=tmp,
+                    capture_output=True,
+                    timeout=20,
+                )
+                self.assertEqual(proc.returncode, 1)
+                for name in V1_V2_ALL_SKILLS:
+                    self.assertEqual(update_local.inventory(skills_root / name), before_digests[name])
+
+            # 4. Clean 16-skill --suite -> v3.0.0 standalone router
+            with self.subTest(from_rev=label, from_kind="suite_to_router"), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                skills_root = home / ".agents/skills"
+                _install_git_release(rev, skills_root, suite=True)
+                env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+                proc = subprocess.run(
+                    [*installer, "codex", "--apply"],
+                    env=env,
+                    cwd=tmp,
+                    capture_output=True,
+                    timeout=20,
+                )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(
-                    (skills_root / SKILL.name / "SKILL.md").read_bytes(),
-                    (SKILL / "SKILL.md").read_bytes(),
+                    update_local.inventory(skills_root / SKILL.name),
+                    update_local.digest(build_skills.resources()),
                 )
-                backups = list((home / ".agents").glob(".pde-upgrade-*/previous/proof-driven-engineering"))
-                self.assertEqual(len(backups), 1)
-                self.assertEqual(list(skills_root.glob(".pde-upgrade-*")), [])
-                if upgrade_suite:
-                    self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
-                else:
-                    self.assertTrue(
-                        (skills_root / SKILL.name / "references/specialists/pde-verify.md").is_file()
-                    )
-
-        # 2. Clean v1.0.0 (f953e49) 16-skill --suite -> v2.0.0 16-skill --suite (with full 16 backups)
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            skills_root = home / ".agents/skills"
-            _install_git_v1_0_0(skills_root, suite=True)
-            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
-            proc = subprocess.run(
-                [*installer, "codex", "--suite", "--apply"],
-                env=env,
-                cwd=tmp,
-                capture_output=True,
-                timeout=20,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual({p.name for p in skills_root.iterdir()}, set(ALL_SKILLS))
-            expected_suite = build_skills.suite_resources()
-            for name, payload in expected_suite.items():
-                self.assertEqual(
-                    update_local.inventory(skills_root / name),
-                    update_local.digest(payload),
-                    f"{name} digest mismatch after v1.0.0 -> v2.0.0 --suite upgrade",
-                )
-            backup_dirs = list((home / ".agents").glob(".pde-upgrade-*/previous"))
-            self.assertEqual(len(backup_dirs), 1)
-            self.assertEqual({p.name for p in backup_dirs[0].iterdir()}, set(ALL_SKILLS))
-            self.assertEqual(list(skills_root.glob(".pde-upgrade-*")), [])
-
-        # 3. Clean v1.0.0 (f953e49) 16-skill --suite with 1-byte specialist customization refused atomically
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            skills_root = home / ".agents/skills"
-            _install_git_v1_0_0(skills_root, suite=True)
-            target_file = skills_root / "pde-security/SKILL.md"
-            target_file.write_bytes(target_file.read_bytes() + b" ")
-            before_digests = {name: update_local.inventory(skills_root / name) for name in ALL_SKILLS}
-            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
-            proc = subprocess.run(
-                [*installer, "codex", "--suite", "--apply"],
-                env=env,
-                cwd=tmp,
-                capture_output=True,
-                timeout=20,
-            )
-            self.assertEqual(proc.returncode, 1)
-            for name in ALL_SKILLS:
-                self.assertEqual(update_local.inventory(skills_root / name), before_digests[name])
-
-        # 4. Clean v1.0.0 (f953e49) 16-skill --suite -> v2.0.0 standalone router
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            skills_root = home / ".agents/skills"
-            _install_git_v1_0_0(skills_root, suite=True)
-            env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
-            proc = subprocess.run(
-                [*installer, "codex", "--apply"],
-                env=env,
-                cwd=tmp,
-                capture_output=True,
-                timeout=20,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(
-                update_local.inventory(skills_root / SKILL.name),
-                update_local.digest(build_skills.resources()),
-            )
 
     def test_installer_clean_v2_router_and_suite_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -469,13 +501,13 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(target.is_dir(), "Live target must be restored on mid-swap rename failure")
             self.assertEqual(update_local.inventory(target), orig_digest)
 
-        # Multi-skill rollback during v1.0.0 -> v2.0.0 16-skill --suite upgrade
+        # Multi-skill rollback during v1.0.0 -> v3.0.0 17-skill --suite upgrade
         if _has_git_rev("f953e49"):
             with tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp).resolve()
                 skills_root = home / ".agents/skills"
-                _install_git_v1_0_0(skills_root, suite=True)
-                orig_digests = {name: update_local.inventory(skills_root / name) for name in ALL_SKILLS}
+                _install_git_release("f953e49", skills_root, suite=True)
+                orig_digests = {name: update_local.inventory(skills_root / name) for name in V1_V2_ALL_SKILLS}
                 fail_target = (skills_root / "pde-plan").resolve()
                 real_rename = Path.rename
 
@@ -488,7 +520,7 @@ class PackageTests(unittest.TestCase):
                     with self.assertRaises(OSError):
                         update_local.update(home, "codex", apply=True, suite=True)
 
-                for name in ALL_SKILLS:
+                for name in V1_V2_ALL_SKILLS:
                     skill_path = skills_root / name
                     self.assertTrue(skill_path.is_dir(), f"{name} missing after mid-suite rollback")
                     self.assertEqual(update_local.inventory(skill_path), orig_digests[name])

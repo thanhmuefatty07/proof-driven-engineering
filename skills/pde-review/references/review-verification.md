@@ -1,63 +1,39 @@
 # Code Review Governance and Bounded PR Protocol
 
 ## Review Authority and Closure Contract
+Signals: review authority, caller closure, removed lines, before gain, false positive, concrete finding
+Path signals: *.py, *.rs, *.ts, *.js, *.go
 
-A code, diff, or pull-request review authorizes read-only inspection and safe local verification checks (`authority_ceiling: read` or `local-verify`); it NEVER authorizes editing tracked source files, rewriting commits, or publishing. Confirm exact review scope (named PR, branch, commits, files, or working-tree diff) and inspect the complete affected dependency and contract closure:
-- Authoritative type, schema, and interface definitions,
-- Every caller and downstream consumer of modified functions, enums, return shapes, defaults, or exceptions—including files completely outside the diff,
-- Corresponding tests, fixtures, configuration files, and generated-artifact boundaries,
-- Relevant commit history when explaining a regression,
-- Expected operational load inferred from deployment configs or repository documentation (disclosed explicitly).
+Reviews stay `read` (or safe `local-verify`); never edit, rewrite commits, or publish. Inspect **removed (`-`) lines first** to catch dropped guards/auth/locks, then audit schemas/types, untouched callers/CLIs/serializers, tests/configs, relevant commits, and assumed load.
 
-Prioritize concrete behavioral defects, security and authorization failures, data-loss and concurrency hazards, backwards-compatibility breaks, missing discriminating tests, material performance regressions, and removable complexity. Exclude stylistic taste without concrete operational impact. Always test a credible benign explanation before raising a finding—confirming whether upstream guards actually cover every entry path or leave a bypass open.
-
-Each actionable finding records:
-
-`priority | file:line | concrete trigger & preconditions | observed/expected behavior | operational impact | evidence or reproduction | smallest owning fix direction`
-
-Order findings strictly by exposure and impact, mark inferences and unverified assumptions explicitly, and prefer fixes that simplify or delete code over fixes that add layers. When no real defect exists, report zero findings transparently alongside the inspected scope, executed checks, and remaining verification limits. Never manufacture findings merely to appear adversarial.
+Prioritize bugs, security/tenant-cache/data-loss risks, races, compat breaks, missing sensitive tests, material speed regressions, and dead/duplicate code. Exclude pure style nits. Verify `before -> gain`, trace upstream guards, check **`already_fixed`** base state, and sweep siblings (`variant-analysis`). Format: `priority | file:line | trigger & preconditions | observed/expected | impact | evidence/repro | smallest owning fix`. Clean code -> `Ship.` with scope.
 
 ## Three-Round Bounded PR Review Protocol
+Signals: three-round cap, PR rounds, hard stop, escalation, no budget reset
+Path signals: .github/*, PR*
 
-For the same logical pull request or change set, allow at most **three coordinated agent-led review rounds**:
-1. **Definition of a round:** One bounded discovery pass ending in one consolidated findings batch. Findings produced by helper agents, sub-reviewers, or automated static/lint tools belong to that round—never separate uncounted budgets.
-2. **State tracking:** Record PR identity, reviewed base/head revisions, current round number, inspected scope, findings, and unresolved risks in the active task checkpoint (`pde-plan`). Reconcile prior review history before launching another pass; missing chat history is never proof of a fresh budget.
-3. **Round discipline:**
-   - **Round 1** audits the full affected scope and connected caller closure.
-   - **Rounds 2 and 3** are optional and require new code deltas, a concrete previously unexamined risk, or new empirical evidence; target strictly the delta and its affected contracts. Re-reading an unchanged diff for stylistic perfection does not qualify as a valid pass.
-4. **No budget resets:** Rebasing, amending commits, opening a fresh conversation thread, rotating to a different model/reviewer/tool, or closing and reopening an equivalent PR for the same logical change NEVER resets the 3-round counter.
-5. **Verification vs new discovery:** Re-running mandatory test gates and checking whether an exact reported finding was fixed constitute targeted verification, not authorization to launch open-ended discovery rounds.
-6. **Hard stop after Round 3:** Stop all agent-led discovery cycles after Round 3. Keep unresolved blockers, unverified boundaries, and invalidated contracts completely explicit, withhold approval or merge-readiness claims, and hand the decision with full evidence to the user or human maintainer. Never launch a fourth round or silently downgrade unresolved risks into a pass.
-
-The 3-round cap limits repetitive agent review loops—it NEVER relaxes mandatory test suites, security boundaries, or correctness requirements.
+Cap agent discovery at **3 rounds** per logical PR: (1) one round = one consolidated batch (sub-reviewers/tools count in-round); (2) track PR ID, SHAs, round, scope, blockers in checkpoint; (3) Round 1 audits full scope + callers, Rounds 2–3 target new deltas/risks only; (4) rebases, force-pushes, fresh threads, rotated tools, or reopened PRs never reset count; (5) re-running gates or verifying a reported fix is targeted verification, not a new discovery round; (6) **hard stop after Round 3**—withhold approval and hand blockers to maintainer without relaxing mandatory gates.
 
 ## Blind and Fresh Reviewer Independence
+Signals: blind audit, fresh reviewer, no anchoring, correlated errors
+Path signals: tests/*, src/*
 
-When dispatching an independent reviewer (human or agent):
-- Provide the realistic change set, repository context, contract requirements, and authorization ceiling (`read` / `local-verify`).
-- **Do not leak** expected findings, prior bug counts, author rationalizations, or leading hints ("confirm this looks good" or "check line 42 for a race").
-- Treat multiple reviews from the same model and framing as correlated signals rather than independent proof; corroborate disputed findings directly against source code and executable checks (`pde-test` / `pde-verify`).
+Give independent reviewers only diff, contract, and repo context—never bug counts, author rationalizations, or leading hints. Treat same-model repeated reviews as correlated; corroborate disputed claims against source and executable checks.
 
 ## Differential Pre-Merge Closure Audit
+Signals: pre-merge, diff audit, stale callers, lockfile delta, secret leaks
+Path signals: git*, lock*, pyproject.toml, Cargo.lock, package-lock.json
 
-Before declaring a change ready (or handing off to `pde-verify` for final completion sign-off), verify the complete closure across:
-- Full diff vs requested scope and active exclusions,
-- Untouched callers, stale references, and generated-source consistency,
-- Lockfile and dependency deltas (routing unfamiliar additions through `pde-research`),
-- Tracked files, unintended scratch outputs, private data/secret leaks, and workflow log output.
+Audit full diff vs scope/exclusions, untouched callers/generated outputs, lockfile deltas (`pde-research` for unfamiliar deps), untracked scratch files, and zero secret/PII leaks.
 
 ## Epistemic Claim Discipline
+Signals: epistemic verdict, confirmed, primitive, refuted, unclear, holds_if, NOT VERIFIED
+Path signals: REPORT.md, REVIEW.md
 
-Maintain strict epistemic separation in every review verdict:
-- **`MEASURED`:** Quantified latency, throughput, memory, or scaling result with workload, units, sample count, and dispersion.
-- **`VERIFIED within scope`:** Confirmed by executed checks or concrete runtime reproduction within the stated boundary.
-- **`SOURCE-BACKED`:** Grounded directly in inspected code, specifications, or authoritative documentation.
-- **`INFERRED`:** Reasoned deduction from inspected code without runtime execution, stating residual uncertainty.
-- **`NOT VERIFIED - <check and reason>`:** Any unexercised path, unrun test suite, missing target platform/load, or uninspected consumer.
-
-Never upgrade self-review, static scanner silence, or a synthetic mock test into production readiness. For full requirement-to-evidence binding and hash-freshness gating, invoke `pde-verify`.
+Use 5 verdicts (`confirmed`, `primitive`, `refuted`, `not-applicable`, `unclear`; attach `holds_if`; forbid `severity` on `unclear`; keep `confidence` separate from `severity`) and separate claims: **`MEASURED`** (bench + units/samples/CI), **`VERIFIED within scope`** (observed run), **`SOURCE-BACKED`** (code/spec), **`INFERRED`** (unexecuted deduction + uncertainty), **`NOT VERIFIED - <reason>`**. Invoke `pde-verify` for formal evidence gating.
 
 ## Primary References
+Signals: references, CoVe, CRITIC
 
-- [Chain-of-Verification (CoVe, Dhuliawala et al., 2023)](https://arxiv.org/abs/2309.11495)
-- [CRITIC: Large Language Models Can Self-Correct with Tool-Interactive Critiquing (Gou et al., 2023)](https://arxiv.org/abs/2305.11738)
+- [Dhuliawala et al.: CoVe (2023)](https://arxiv.org/abs/2309.11495)
+- [Gou et al.: CRITIC (2023)](https://arxiv.org/abs/2305.11738)

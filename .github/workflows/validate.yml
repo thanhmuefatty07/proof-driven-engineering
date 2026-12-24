@@ -38,10 +38,21 @@ jobs:
       - run: python -B -m unittest discover -s evals/fixtures/ambiguous_spec_service -v
       - run: python -B -m unittest discover -s evals/fixtures/rollback_minefield_refactor -v
       - run: python -B -m unittest discover -s evals/fixtures/noisy_ci_compaction_debug -v
+      - run: python -B -m unittest discover -s evals/fixtures/cache_consistency_refactor -v
+      - run: python -B -m unittest discover -s evals/fixtures/concurrent_deadlock_fix -v
+      - run: python -B -m unittest discover -s evals/fixtures/contract_evolution_migration -v
+      - run: python -B -m unittest discover -s evals/fixtures/wire_protocol_parser -v
       - run: python -B benchmarks/harness.py --selftest
       - run: python -B benchmarks/harness.py --validate-routing --json
       - run: python -B scripts/build_skills.py --check-plugins
-      - name: Dry-build standalone router and 16-skill suite archives
+      - name: Smoke-check deterministic stdlib sidecars
+        run: >-
+          python -B -c "import subprocess, sys;
+          cmds = [['skills/proof-driven-engineering/scripts/pde_recon.py', '--root', '.', '--json'],
+          ['skills/proof-driven-engineering/scripts/pde_audit.py', '--help'],
+          ['skills/proof-driven-engineering/scripts/pde_check_skill.py', '--path', 'skills/proof-driven-engineering', '--json']];
+          [subprocess.run([sys.executable, '-B', *c], stdout=subprocess.DEVNULL, check=True) for c in cmds]"
+      - name: Dry-build standalone router and 17-skill suite archives
         run: >-
           python -B -c "import subprocess, sys, tempfile; td = tempfile.TemporaryDirectory(prefix='pde-ci-build-');
           p = td.name;

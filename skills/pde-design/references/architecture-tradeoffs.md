@@ -1,59 +1,48 @@
 # Architecture Trade-Offs and System Modeling
 
 ## Outcome-First System Model
+Signals: architecture, system model, boundary, source of truth, contract, non-goals
+Path signals: docs/*, README.md, *.proto, schema*
 
-Begin with the user's intended result, observable acceptance criteria, hard constraints, and explicit non-goals. Distinguish these from any proposed implementation mechanism. Implementation freedom never authorizes changing the product contract, dropping a constraint, widening external effects, or pursuing a preferred pattern instead of the requested outcome.
-
-Build a compact project-level map from authoritative documentation, entry points, manifests, and relevant code:
-- Component responsibilities and dependency direction,
-- Single source of truth for each piece of persistent or derived state,
-- Public APIs, CLI interfaces, wire formats, and configuration contracts,
-- Trust, failure, consistency, and deployment boundaries.
-
-Trace the affected request or data path together with its producers and consumers in depth. Do not claim whole-project understanding from a partial read; keep decision-relevant unknowns explicit. Unaffected subsystems do not need to be loaded file by file.
+Start from user outcome, acceptance criteria, hard constraints, and non-goals. Implementation freedom never alters contracts or widens effects. Map component ownership, sources of truth, public APIs/CLIs/wire formats, and trust/failure boundaries from repo files. Trace affected request paths and callers; state unknowns explicitly.
 
 ## Quality-Attribute Scenarios
+Signals: quality attribute, SLA, latency budget, consistency, availability, failover
+Path signals: *.yaml, *.toml, deploy/*
 
-Translate material quality attributes into concrete, falsifiable scenarios before comparing designs:
-- **Stimulus:** Specific workload, input distribution, concurrency level, or failure mode (node loss, timeout, duplicate delivery, partial write, revoked credential).
-- **Environment:** Target runtime, hardware/platform, cold vs warm state, and deployment topology.
-- **Expected response & invariant:** Exact behavioral outcome, durability/consistency guarantee, error semantics, and resource or latency budget.
-
-Evaluate performance alongside security, availability, consistency, recovery, compatibility, and operational cost. Resolve conflicting objectives explicitly rather than hiding them behind an arbitrary weighted score.
+Convert quality attributes into falsifiable scenarios: **Stimulus** (workload, skew, concurrency, or failure like node loss, timeout, duplicate delivery, revoked token), **Environment** (runtime, hardware, cold/warm, topology), **Response & invariant** (outcome, consistency/durability, errors, budget). Resolve conflicting objectives explicitly.
 
 ## Design-Time Cost Modeling
+Signals: cost model, complexity, cardinality, hot path, N+1, allocation
+Path signals: src/*, *.py, *.rs, *.go, *.ts
 
-Apply cost reasoning during substantive feature design—not only after a performance incident—while treating every estimate strictly as a hypothesis until measured (via `pde-optimize` or `pde-systems`):
-- Estimate input cardinality, distribution, execution frequency, algorithmic complexity, allocation churn, network/storage round trips, and synchronization overhead on the expected critical path.
-- Choose data layouts and structures that avoid unnecessary copies, conversions, N+1 queries, and abstraction overhead on hot paths; avoid exhaustive tuning on cold setup paths.
-- Compare credible implementation alternatives before finalizing performance-critical contracts. Use the current implementation as a baseline when available, or a straightforward correct candidate for new functionality.
+Estimate scale, skew, frequency, complexity, allocations, round trips, and locks during design. Label all estimates `INFERRED` until measured via `pde-optimize` or `pde-systems`. Avoid hot-path copies, conversions, and N+1 queries; keep cold paths simple.
 
 ## Boundary Selection Without Arbitrary Limits
+Signals: module boundary, new service, dependency, ADR, RFC, coupling
+Path signals: docs/adr/*, RFC*, pyproject.toml, Cargo.toml, package.json
 
-Select architectural boundaries around domain/data ownership and demonstrated failure, security, or scaling needs—never around pattern names alone:
-- Existing local modules are often sufficient.
-- Introducing new services, queues, caches, abstractions, languages, or external dependencies requires a concrete requirement or measured gain, accompanied by explicit accounting for new failure modes, operational overhead, migration steps, and rollback paths.
-- Allow substantial structural complexity when verified requirements genuinely demand it; never impose an arbitrary file-count or line-count limit that blocks a sound design.
-- Record consequential decisions in the repository's existing architectural authority (design doc, RFC, or existing ADR log) rather than creating an ADR for routine edits.
+Draw boundaries around domain ownership and proven failure, security, or scale needs—not pattern names. Prefer local modules. New services, queues, caches, or deps require concrete need/measured gain plus failure modes, ops cost, migration, and rollback. Record key choices in existing repo docs/ADRs.
 
 ## Specialized Mechanism Obligations
+Signals: cache, lock-free, seqlock, SIMD, arena, pool, WAL, index, retry, idempotency
+Path signals: cache*, auth*, lock*, ring*, storage*, db/*
 
-Whenever a design adopts one of the mechanisms below, explicitly address every corresponding obligation in the specification and falsifier set before handing off to implementation:
-
-| Mechanism | Required Design Challenge & Obligation |
+| Mechanism | Mandatory Design Obligation |
 | --- | --- |
-| Cache / Memoization | Current authorization on cache hits, tenant/scope key isolation, invalidation on write/revocation, staleness bounds, bounded memory/eviction, stampede control |
-| Parallelism / Concurrency | Dependency and ordering semantics, cancellation propagation, bounded concurrency/backpressure, saturation behavior, race freedom, multi-core scaling limits |
-| Lock-Free / Atomics / SeqLock | Formal memory-ordering justification (`Acquire`/`Release` vs `Relaxed`) across target architectures (x86-64 TSO vs ARM64/RISC-V weak memory), false-sharing padding costs, ABA/reclamation, bounded reader retries, verification via Miri/Loom/TSan |
-| Pool / Arena / Zero-Copy | Lifetime ownership, aliasing safety, deterministic initialization, NUMA locality, retention ceiling, use-after-free prevention |
-| Native / SIMD / Unsafe | Target CPU/runtime support, runtime feature dispatch + scalar fallback, alignment and page-safe tails, UB avoidance, differential oracle against scalar reference |
-| I/O / Storage / Kernel Bypass | Honest durability (`fsync` barriers), short reads/`EINTR`, alignment (`O_DIRECT`), `mmap` fault/TLB costs, bounded backpressure |
-| Numeric Optimization | Overflow bounds, exact decimal/integer precision, rounding mode (e.g. `ROUND_HALF_EVEN`), `NaN`/signed-zero handling, determinism, contractual equivalence |
-| Index / Materialized State | Source of truth, write amplification, consistency lag, online rebuild, storage growth, zero-downtime migration (route rollout to `pde-migrate`) |
-| Retry / Asynchrony | Idempotency keys, duplicate-effect protection, end-to-end deadline, bounded retry budget, out-of-order delivery, graceful shutdown |
+| Cache / Memoization | Hit-time authz, tenant/scope key isolation, write/revocation invalidation, staleness, bounded eviction, stampede control |
+| Parallelism / Concurrency | Ordering, cancellation, bounded backpressure, saturation, race freedom, scaling limits |
+| Lock-Free / Atomics / SeqLock | Release/Acquire happens-before (x86 + ARM64/RISC-V), 128B padding, ABA/reclamation, bounded retries, Miri/Loom/TSan |
+| Pool / Arena / Zero-Copy | Lifetime ownership, aliasing, zeroing, NUMA locality, retention ceiling, UAF prevention |
+| Native / SIMD / Unsafe | Fleet ISA, runtime dispatch + scalar fallback, safe tails, zero UB, scalar differential oracle |
+| I/O / Storage / Kernel Bypass | Honest `fsync`, short reads/`EINTR`, `O_DIRECT` alignment, `mmap` fault/TLB costs, backpressure |
+| Numeric Optimization | Overflow bounds, exact `Decimal`/int precision, `ROUND_HALF_EVEN`, `NaN`/signed-zero, determinism |
+| Index / Materialized State | Source of truth, write amp, lag, online rebuild, growth, zero-downtime migration (`pde-migrate`) |
+| Retry / Asynchrony | Idempotency keys, duplicate guard, deadline, bounded retries, out-of-order delivery, graceful shutdown |
 
 ## Primary References
+Signals: references, architecture, Bentley, USE method
 
-- [Bass, Clements, Kazman: Software Architecture in Practice (Quality Attribute Scenarios)](https://www.sei.cmu.edu/our-work/publications/)
+- [Bass, Clements, Kazman: Software Architecture in Practice](https://www.sei.cmu.edu/our-work/publications/)
 - [Jon Bentley: Writing Efficient Programs (1982)](https://dl.acm.org/doi/book/10.5555/578130)
-- [Brendan Gregg: Systems Performance & USE Method](https://www.brendangregg.com/usemethod.html)
+- [Brendan Gregg: USE Method](https://www.brendangregg.com/usemethod.html)

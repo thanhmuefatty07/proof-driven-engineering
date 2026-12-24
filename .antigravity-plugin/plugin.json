@@ -1,8 +1,8 @@
 {
   "name": "proof-driven-engineering",
   "displayName": "Proof-Driven Engineering",
-  "version": "2.0.0",
-  "description": "Fused Micro-Kernel engineering OS: silent mental compilation, 3-turn parallel execution, instant tactical pivot, 15 orthogonal specialist micro-kernels, and opt-in verification CLIs.",
+  "version": "3.0.0",
+  "description": "Multi-model engineering skill OS: 17 STE100 skills (8 auto-discoverable, 9 on-demand), 14 signal-sliced cold references, 6 zero-dep Python stdlib sidecars, and 5 fail-safe lifecycle hooks.",
   "suggestedPrompts": [
     "Audit this pull request for hidden caller regressions and missing negative tests",
     "Diagnose the root cause of this failing test without guessing or masking symptoms",

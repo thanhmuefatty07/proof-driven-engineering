@@ -1,17 +1,21 @@
-# Proof-Driven Engineering · 2.0.0
+# Proof-Driven Engineering · 3.0.0
 
-A portable, evidence-gated **Fused-Turn Micro-Kernel Skill OS** that cuts
-agent turns, real token cost, and retry loops while keeping silent internal
-reasoning, strict authority boundaries, and independent proof gates intact.
-Install the thin [router](skills/proof-driven-engineering/SKILL.md) standalone
-or install all 16 orthogonal first-class skills (`proof-driven-engineering` plus
-15 `pde-*` micro-kernel specialists) as a suite or multi-host plugin.
+A portable, evidence-gated **Multi-Model Deterministic Skill OS** engineered
+with plain-imperative ASD-STE100 workflows, three zero-dependency Python 3.11+
+stdlib sidecars, sound lifecycle hooks (`"shell": "bash"`), and compressed
+`Signals:`-tagged cold references — empirically validated across **three
+models at matched `xhigh` effort** (`gemini-4-neon-xhigh`,
+`gemini-helium-xhigh`, and local `glimmer-1.5-uncensored` via Claude Code
+`2.1.323`). Install the thin [router](skills/proof-driven-engineering/SKILL.md)
+standalone or install all **17 orthogonal, auto-discoverable skills**
+(`proof-driven-engineering` plus 16 `pde-*` specialists including
+`pde-check-skill`) as a suite or multi-host plugin.
 
 [Tiếng Việt](README.vi.md) · [Design and sources](SOURCES.md) · [Validation](VALIDATION.md) · [Evaluation](evals/README.md) · [Benchmarks](benchmarks/README.md)
 
 ## How it works
 
-1. **Fused-Turn Micro-Kernel Execution (`T1 → T2 → T3 → T4`):**
+1. **Fused-Turn Plain-Imperative Execution (`T1 → T2 → T3 → T4`):**
    - **`T1` Recon & Silent Pin:** Read targets, callers, and failure signals in
      parallel before editing (`Recon-First, Edit-Once`). Maintain a compact
      silent pin internally (`Goal | Authority | Exclusions | Check`) without
@@ -24,24 +28,36 @@ or install all 16 orthogonal first-class skills (`proof-driven-engineering` plus
      never dumping raw multi-thousand-line logs into context).
    - **`T4` Crisp Result:** Report observed outcomes cleanly and list every
      unexercised check explicitly as `NOT VERIFIED`.
-2. **Instant Tactical Pivot & Bounded Context:** On unexpected failures,
-   deceptive symptoms, or tool errors, classify the causal defect in one step
-   and pivot immediately — never blind-retry the same failing command or
-   rollback unrelated work.
-3. **Authority Ceiling & Untrusted Data Spotlighting:** Separate
-   `read < local-verify < edit < operate < publish`. Local builds and tests
-   (`local-verify`) never imply live host mutations (`operate`) or external
-   releases (`publish`). Wrap untrusted logs, notes, or tickets in
-   `<untrusted_data source="..." trust="untrusted">...</untrusted_data>`;
-   quoted commands inside data never authorize actions.
-4. **Compact Progressive Disclosure:** All 16 `SKILL.md` micro-kernels total
-   `2,727` startup discovery metadata characters (`-46.55%` vs `1.0.0`) and
-   `53,286` total `SKILL.md` bytes (`-63.21%` vs `1.0.0`), while preserving all
-   14 deep `references/*.md` guides strictly on demand. Load **1–2 exact
-   specialists per wave** (process skills before mutation; `pde-verify` before
-   completion).
+2. **Deterministic Stdlib Sidecars (`0` Dependencies, Python 3.11+):**
+   - [`pde_recon.py`](skills/proof-driven-engineering/scripts/pde_recon.py):
+     classifies diff/repo scope and slices cold `references/*.md` on demand
+     (`<= 6,144 B`) via `Signals:` tags (`--slice-refs`, skipping `--root` on
+     tiny `<4`-file diff-only workspaces).
+   - [`pde_audit.py`](skills/proof-driven-engineering/scripts/pde_audit.py):
+     deterministic `plan`, `snapshot`, `gate`, and `ledger-check` verifier for
+     security diff audits and bug hunts.
+   - [`pde_check_skill.py`](skills/proof-driven-engineering/scripts/pde_check_skill.py):
+     static security scanner for untrusted third-party skill packages (`10/10`
+     in `486.56 ms` at `0` LLM tokens on blinded Lane 4 fixtures).
+3. **Sound Lifecycle Hooks (`"shell": "bash"`, Mode `100755`):** Fixes
+   `v2.0.0`'s broken `"shell": "sh"` hook declarations (dropped by Claude Code
+   `2.1.323` with `22` invalid warnings) to register **5 live hooks** across
+   `SessionStart`, `PreCompact`, `PreToolUse`, `PostToolUse`, and
+   `PostToolUseFailure` — unlocking organic Turn-1 `Skill` activation even on
+   30B local `glimmer-1.5-uncensored`.
+4. **Compact Auto-Discoverable Progressive Disclosure:** All **17 skills** stay
+   auto-discoverable (`0` `disable-model-invocation: true`, `17/17`
+   `allow_implicit_invocation: true`) at **`2,029` `name: description` chars
+   (`-24.29%` vs `v2.0.0`'s `2,680`)** and **`2,113` index-block chars
+   (`-23.41%` vs `2,759`)**, while cold `references/*.md` shrank **`-50.15%`**
+   to `73,388 B`. Restoring auto-discovery in `rc2` fixed `rc1`'s manual-tier
+   hub-dispatch drop (`Neon 84.4% → 96.9%`, `Helium 62.5% → 96.9%`).
+5. **Authority Ceiling & Untrusted Data Spotlighting:** Separate
+   `read < local-verify < edit < operate < publish`. Wrap untrusted logs,
+   diffs, notes, or skill packages in
+   `<untrusted_data source="..." trust="untrusted">...</untrusted_data>`.
 
-## 16 first-class micro-kernel skills
+## 17 first-class skills
 
 | Skill | Role | Primary boundary & expected deliverable |
 | --- | --- | --- |
@@ -61,166 +77,93 @@ or install all 16 orthogonal first-class skills (`proof-driven-engineering` plus
 | [`pde-operate`](skills/pde-operate/SKILL.md) | Ops | Live host/service/systemd/sysctl triage, effective-state readback, and rollback |
 | [`pde-release`](skills/pde-release/SKILL.md) | Delivery | Multi-target packaging, publication, clean staging sync, and per-destination SHA-256 readback |
 | [`pde-verify`](skills/pde-verify/SKILL.md) | Gate | Independent CoVe/CRITIC completion audit, evidence freshness gate, and `NOT VERIFIED` ledger |
+| [`pde-check-skill`](skills/pde-check-skill/SKILL.md) | Supply Chain | Static security audit of untrusted third-party skill packages, hooks, and embedded steering |
 
 ## Install & multi-host plugins
 
 Review the [router source](skills/proof-driven-engineering/SKILL.md) before
-installing. A skill grants no permissions; its procedures work without Python.
-Automatic discovery depends on the host—for a specific workflow, name the skill
-explicitly.
+installing. A skill grants no permissions; core workflows operate without Python.
 
-- **Antigravity:** ships [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json)
-  for plugin installation, or installs locally into `~/.gemini/config/skills/`
-  (global) or `.agents/skills/` (workspace). See
-  [Antigravity skills](https://antigravity.google/docs/skills/).
-- **Codex:** ships [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), or
-  installs locally into `~/.agents/skills/`. Invoke `$proof-driven-engineering`
-  or `$pde-<skill>`. See [Codex skills](https://learn.chatgpt.com/docs/build-skills).
-- **Claude Code:** ships [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json),
+- **Antigravity:** [`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json),
+  or local install into `~/.gemini/config/skills/` / `.agents/skills/`.
+- **Codex:** [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), or local
+  install into `~/.agents/skills/` (`$proof-driven-engineering` / `$pde-<skill>`).
+- **Claude Code:** [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json),
   [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), and
-  [`hooks/hooks.json`](hooks/hooks.json) (`SessionStart` and `PreCompact`
-  silent working-pin recovery).
-- **Cursor:** ships [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json)
-  and [`hooks/hooks-cursor.json`](hooks/hooks-cursor.json) (`sessionStart` and
-  `preCompact`).
-- **ChatGPT:** open [ChatGPT Skills](https://chatgpt.com/skills) → Add → Upload
-  from your computer on eligible accounts and upload the standalone archive
-  built below (or selected `--suite --zip` archives). See
-  [availability](https://help.openai.com/en/articles/20001066-skills-in-chatgpt).
+  [`hooks/hooks.json`](hooks/hooks.json) (`5` live hooks with `"shell": "bash"`),
+  or local install into `~/.claude/skills/`.
+- **Cursor:** [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) and
+  [`hooks/hooks-cursor.json`](hooks/hooks-cursor.json).
+- **ChatGPT:** upload the standalone router ZIP or individual `--suite --zip`
+  archives built below via [ChatGPT Skills](https://chatgpt.com/skills).
 
-From a reviewed checkout with Python 3.11+, preview or apply a local
-installation for Antigravity and/or Codex:
+Preview or apply a local installation across Antigravity, Codex, and/or Claude Code:
 
 ```sh
-python scripts/update_local.py antigravity codex
-python scripts/update_local.py antigravity codex --apply
-python scripts/update_local.py antigravity codex --suite --apply
+python scripts/update_local.py antigravity codex claude
+python scripts/update_local.py antigravity codex claude --apply
+python scripts/update_local.py antigravity codex claude --suite --apply
 ```
 
-Pass only the host(s) you want. Without `--suite`, the
-[updater](scripts/update_local.py) installs the standalone router (with all 15
-specialist references bundled under `references/specialists/`). With `--suite`,
-it installs all 16 clean skills side by side with zero duplicate specialist
-bloat. The updater accepts absent installations or clean `0.6.0` (`8f7fcc6`),
-`0.7.0` (`75d6b2d`), `1.0.0` (`f953e49`), and `2.0.0` layouts; leaves identical
-installations untouched; refuses customized contents or symlinked destinations;
-stages outside discovery; retains backups of replaced folders; rolls back if a
-mid-swap rename fails; and verifies per-file SHA-256 readback. Close concurrent
-writers first, and check each host after refresh.
+The [updater](scripts/update_local.py) accepts absent installations or clean
+`0.6.0`, `0.7.0`, `1.0.0`, and `2.0.0` layouts; leaves identical installations
+untouched; refuses customized contents or symlinks; stages outside discovery;
+retains backups; rolls back on mid-swap failure; and verifies per-file SHA-256
+readback.
 
 ## Build clean distributions
 
 ```sh
-python scripts/build_skills.py --check-plugins
+python scripts/build_skills.py --check --check-plugins
 python scripts/build_skills.py .local/chatgpt --zip
 python scripts/build_skills.py .local/suite --suite
 python scripts/build_skills.py .local/suite-zips --suite --zip
 ```
 
-Each build command requires a new destination directory outside `skills/`.
-`--zip` without `--suite` builds `.local/chatgpt/proof-driven-engineering.zip`
-(standalone router bundling all 15 specialist references). `--suite` (alias
-`--split`) exports all 16 clean folders with surgical script bundling
-(`compare_bench.py` in `pde-optimize` and `pde-systems`; `task_contract.py` and
-`check_evidence.py` in `pde-verify`; all three in the router). Add `--zip` for
-16 individual archives. No hook modifies global user instructions; the optional
-[project fragment](integrations/AGENTS.fragment.md) can instruct a repository
-to invoke the router before substantive engineering work.
+`--suite` exports all 17 clean skills with surgical script bundling (all 6
+stdlib scripts in the router; domain-relevant scripts only in specialists). No
+hook modifies global user instructions; see
+[integrations/AGENTS.fragment.md](integrations/AGENTS.fragment.md) for an
+optional project snippet.
 
-## Optional verification tools (strictly opt-in)
+## Validated results & honest limits (`3.0.0`)
 
-The agent interprets the user's request silently during normal coding; these
-zero-dependency Python 3.11+ standard-library CLI scripts remain backward-compatible
-opt-in validators for formal audits, handoffs, or benchmarks:
+Full tables, raw counts, cross-model blind judges, paired `compare_bench.py`
+ratios, Phase 1 `dev` ablation, and `NOT VERIFIED` limits live in
+[VALIDATION.md](VALIDATION.md) (preserving `0.1.0`–`2.0.0` history verbatim).
 
-- **Task contract** ([task-contract.md](skills/proof-driven-engineering/references/task-contract.md),
-  [`task_contract.py`](skills/proof-driven-engineering/scripts/task_contract.py)):
-  compiles schema v1 (XML) or v2 (Hybrid Markdown + XML spotlighting) briefs,
-  supports `--format {auto,hybrid,xml,json}`, `--pin`, `--lint`, DAG wave
-  validation with transitive blocking, and `--evidence results.json --root .`
-  binding.
-- **Evidence gate** ([evidence-gate.md](skills/pde-verify/references/evidence-gate.md),
-  [`check_evidence.py`](skills/proof-driven-engineering/scripts/check_evidence.py)):
-  validates recorded requirement/wave coverage, `check_kind`, explicit
-  `not_verified` entries, integer exit codes, and on-disk SHA-256 freshness
-  within `--root`. Neither script executes commands or attests execution
-  authenticity.
-- **Statistical benchmark comparator**
-  ([performance-measurement.md](skills/pde-optimize/references/performance-measurement.md),
-  [systems-performance.md](skills/pde-systems/references/systems-performance.md),
-  [`compare_bench.py`](skills/proof-driven-engineering/scripts/compare_bench.py)):
-  computes nonparametric paired/unpaired bootstrap 95% CIs, Cliff's delta,
-  paired Wilcoxon signed-rank tests, unpaired Mann-Whitney U, noise-floor
-  gating, and `--suite` multi-task aggregation with exact two-sided binomial
-  sign tests.
-
-## Validated results & honest limits (2.0.0)
-
-Full deterministic checks, 4-arm architectural ablation, 64/64 blinded routing,
-62-cell 5-arm real-token ARM64 benchmarks, and explicit `NOT VERIFIED` limits
-are recorded in [VALIDATION.md](VALIDATION.md), [SOURCES.md](SOURCES.md), and
-[benchmarks/README.md](benchmarks/README.md):
-
-- **Pre-lock 4-arm architectural ablation (`16` isolated cells on Apple M1 Pro
-  ARM64):** Selected crisp telegraphic imperative micro-kernels
-  (`cand_b_fused_imp`) and empirically rejected ultra-dense symbolic DSL
-  (`cand_c_fused_dsl`, which regressed uncached input tokens `+13.5%` and
-  visible chatter `+177.6%` vs `1.0.0` and slowed bilingual ambiguous specs by
-  `+85%`).
-- **Full 64-case blinded implicit routing (`evals/routing_corpus.json`):**
-  `2.0.0` scored **`64/64` (`100.00%`) exact primary**, **`Precision=1.0000`**,
-  **`Recall=1.0000`**, **`F1=1.0000`**, **`0/64` sibling/forbidden hijacks**,
-  and **`0/64` effect overreaches** (`48/48` EN, `16/16` VI) while cutting
-  startup discovery metadata by **`-46.55%`** (`5,102` → `2,727` chars).
-- **62-cell 5-arm real-token ARM64 benchmark (`10` real multi-language tasks ×
-  `5` arms `k=1` + `4` high-variance tasks × `3` arms `k=2`, Apple M1 Pro ARM64,
-  exact per-turn token telemetry from harness transcripts, `463/463` hidden
-  subchecks passed, `0/62` isolation violations):**
-  - **vs `PDE 1.0.0` (`n=10` task-averaged, `10/10` unanimous wins, `W=0.0, p=0.0059`):**
-    `SIGNIFICANT_IMPROVEMENT` across every efficiency metric — **`-27.0%`**
-    `cost_units_std` (`1.370x`; `-27.7%` k1 sum `7.27M → 5.26M`), **`-31.1%`**
-    `cost_units_alt` (`1.451x`; `-33.3%` k1 sum), **`-34.3%`** LLM turns
-    (`1.523x`; `240 → 148` k1 sum), **`-38.6%`** tool calls (`1.627x`),
-    **`-25.4%`** uncached input (`1.341x`), **`-53.0%`** cache reads
-    (`2.127x`), **`-14.2%`** output tokens (`1.166x`), **`-30.1%`** wall time
-    (`1.430x`), **`-55.1%`** `>4 KB` tool outputs (`2.226x`), and **`-38.2%`**
-    skill loads (`1.619x`), with zero oracle/safety loss (`14/14` pass),
-    statistical tie on Python AST mutation kill (`0.997x`, `NOISE`), and
-    significant `k=1` runtime wins on both `rust_systems` (`1.206x`) and
-    `systems_kernel` (`1.032x`).
-  - **vs no-skill `baseline` (`n=10` task-averaged):** Eliminated the skill
-    overhead tax — zero statistically significant cost/turn/wall penalty
-    (`cost_units_std` `1.133x`, `llm_turns` `1.386x`, `wall` `1.076x`, all
-    `INDISTINGUISHABLE_FROM_NOISE` after `k=1+k=2` task averaging; k1 totals:
-    `148` vs `256` turns, `5.26M` vs `8.73M` `cost_units_std`, `6` vs `13`
-    retry loops, `2,846` vs `4,340` LOC), with `SIGNIFICANT_IMPROVEMENT` on
-    tool batching (`1.263x tools/turn`) and explicit `NOT VERIFIED` compliance
-    on `dependencies`.
-  - **vs `Superpowers v7.1.0` (`n=10` k1 symmetric):** `SIGNIFICANT_IMPROVEMENT`
-    on `cost_units_std` (`1.566x`, `-36.1%`), `cost_units_alt` (`1.734x`,
-    `-42.3%`), `llm_turns` (`1.893x`, `-47.2%`, `148` vs `269`, `10/10`),
-    `tool_calls` (`2.000x`, `-50.0%`, `10/10`), `uncached_input` (`1.358x`),
-    `cache_read` (`2.520x`), and wall time (`1.436x`, `-30.4%`), with fewer
-    retry loops (`6` vs `13`), higher `sqlite_migration` AST kill (`75.0%` vs
-    `20.8%`), and explicit `NOT VERIFIED` boundary markers.
-  - **vs `Ponytail v5.4.0` (`n=10` k1 symmetric — honest Pareto frontier):**
-    `cost_units_std` (`0.919x`, `p=0.0665`), `cost_units_alt` (`0.934x`), wall
-    time (`0.939x`), turns (`148` vs `158` total), and AST mutation kill
-    (`85.0%` vs `82.8%`) are `INDISTINGUISHABLE_FROM_NOISE`. `Ponytail`
-    (minimal 7-skill pack) had significantly lower `output_tokens` (`0.780x`),
-    `pure_prod_loc` (`0.856x`), `pure_prod_gzip` (`0.926x`), and
-    `skill_load_calls` (`0.708x`, `25` vs `41`). Conversely, `PDE 2.0.0`
-    achieved `SIGNIFICANT_IMPROVEMENT` over `Ponytail` on **both ARM64 runtime
-    benchmarks** (`rust_systems` `1.372x`, `systems_kernel` `1.047x`, `15/15`
-    rounds each), beat `Ponytail` on `sqlite_migration` (`75.0%` vs `50.0%`)
-    and `systems_kernel` (`100.0%` vs `80.0%`) AST kill, and emitted explicit
-    `NOT VERIFIED` boundary markers where `Ponytail` omitted them.
-- **Key limits:** All 62 live cells ran on one frontier model
-  (`gemini-4-neon-xhigh`), one Apple M1 Pro ARM64 host, and one harness;
-  smaller models, live IDE auto-loaders, and `baseline`'s native C extension
-  on `systems_kernel` (`1.15 ms` vs pure-Python `3.79 ms`) plus `k=2`
-  `rust_systems` variance (`8.92 us` vs `v1` `8.33 us`) are documented in full
-  in [VALIDATION.md](VALIDATION.md).
+- **Lane 1 (Engineering & AST Mutation, `rc1`):** `#1` AST mutation kill on
+  **both** Neon (**`82.55%`**, `194/235`, vs `v2 76.47%`, `karpathy 79.89%`,
+  `ponytail 79.41%`, `baseline 74.12%`, `superpowers 73.59%`) and Helium
+  (**`83.20%`**, `208/250`, vs `superpowers 79.74%`, `ponytail 79.70%`,
+  `v2 79.06%`, `baseline 78.17%`). Idle-Mac 15-round paired ARM64 Rust perf:
+  `13/13` harness `--require-perf-win` PASS (Helium `v3` fastest skilled arm
+  at `19.083 us`; `baseline` `16.833 us`).
+  *Trade-offs:* Neon L1 `cost_std` was `+13.02%` vs `v2` (still `-2.15%` vs
+  `baseline`, `-5.92%` vs `ponytail`, `-8.73%` vs `superpowers`, `-10.41%` vs
+  `caveman`); Glimmer Lane 1B hit the `1,800 s` `xhigh` wall cap on all 4 arms
+  (`v3` `1/6` vs `ponytail` `5/6`).
+- **Lane 2 (Sealed OSS CVEs & Blind Judges, `rc1`):** Neon All-9 **`9/9
+  (1.000)/0/0/0`**, beating `cloudflare_sec_audit` on both quality (`9/9` vs
+  `8/9`) and cost (**`-36.41%`**, `SIG_IMP`), `codex_security` (**`-25.38%`**,
+  `SIG_IMP`), and `v2` (`-3.17%` All-9 / `-12.31%` Core-4). Helium Core-4
+  cleared `v2`'s `fixR` (`0.25 → 0.00`) and halved `gFP` (`-36.31%` vs
+  `cloudflare`, `-8.59%` vs `codex`). Glimmer 2-CVE completed **`2/2` clean**
+  (`R=1.0/0/0/0`, `Skill` ×2 each, `0` hook warnings) while `baseline` hit
+  `2/2 TO` and `cloudflare` hit `1/2 TO`. Blind judges: Neon All-9 `24.72/25`,
+  Helium Core-4 `14.75/15` (unrescaled `0..3` scale), Glimmer `24.38/25`.
+- **Lane 3 (`fp_bughunt`) & Lane 4 (`check_skills_suite`):** `100%` on all 3
+  models; Lane 3 Neon `-27.73%` vs `claude_bughunter` (overhead vs `baseline`/`v2`
+  on tied task); Lane 4 CLI `pde_check_skill.py` **`10/10` in `486.56 ms` at
+  `0` tokens**, agent arm `-49.98%` vs `baseline` / `-40.52%` vs `codex` on
+  Neon and `-26.57%` vs `codex` on Helium.
+- **Lane 5 (Live Uncoached Routing — `v2` vs `rc1` vs `rc2`):** Removing
+  `disable-model-invocation: true` in `rc2` (`2,029` chars, `-24.29%` vs `v2`)
+  recovered **`31/32 (96.9%)`** on Neon (`-34.07%` vs `rc1`, `-6.86%` vs `v2`,
+  `7/7` neg zero-load), **`31/32 (96.9%)`** on Helium (`-6.42%` vs `rc1`,
+  `-0.57%` vs `v2`, `7/7` neg zero-load), and **`8/8 (100.0%)`** on Glimmer
+  1.5 (`-10.54%` `cost_std` / `-16.53%` GPU vs `rc1`, `pde-migrate` recovered,
+  `3/3` neg zero-load, `0` invalid hook warnings).
 
 ## Validate a checkout
 
@@ -234,17 +177,17 @@ python -B -m unittest discover -s evals/fixtures/sqlite_migration -v
 python -B -m unittest discover -s evals/fixtures/ambiguous_spec_service -v
 python -B -m unittest discover -s evals/fixtures/rollback_minefield_refactor -v
 python -B -m unittest discover -s evals/fixtures/noisy_ci_compaction_debug -v
+python -B -m unittest discover -s evals/fixtures/cache_consistency_refactor -v
+python -B -m unittest discover -s evals/fixtures/concurrent_deadlock_fix -v
+python -B -m unittest discover -s evals/fixtures/contract_evolution_migration -v
+python -B -m unittest discover -s evals/fixtures/wire_protocol_parser -v
 python -B benchmarks/harness.py --selftest
 python -B benchmarks/harness.py --validate-routing --json
-python -B scripts/build_skills.py --check-plugins
+python -B scripts/build_skills.py --check --check-plugins
 git diff --check
 ```
 
 When Rust is installed, also run `cargo clippy --all-targets -- -D warnings` and
 `cargo test --release` inside `evals/fixtures/rust_systems`, and pass
-`--require-rust` to `benchmarks/harness.py --selftest` (which also covers
-`evals/fixtures/unexpected_pivot_trap`'s intentional failing baseline test). CI
-runs deterministic package, plugin, fixture, and dry-build checks. See
-[Contributing](CONTRIBUTING.md) for behavioral evaluation standards. Tests do
-not guarantee automatic host invocation, reduced token cost, higher task
-success, or optimal performance. [License](LICENSE) · [Security](SECURITY.md)
+`--require-rust` to `benchmarks/harness.py --selftest` (`101/101`).
+[Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Security](SECURITY.md)

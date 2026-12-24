@@ -1,5 +1,189 @@
 # Validation Status
 
+## 3.0.0 · Multi-Model Deterministic Skill OS & 3-Model Sealed 5-Lane Evaluation
+
+Release checks and isolated empirical evaluations ran on 2026-12-23–24 across
+three target models at matched `xhigh` effort: `gemini-4-neon-xhigh`,
+`gemini-helium-xhigh`, and `glimmer-1.5-uncensored` (Claude Code `2.1.323` on
+Apple M1 Pro ARM64 `oMLX`, server config `~/.omlx/model_settings.json` locked
+untouched at SHA-256 `46976dcbc349a00a35ace02421454de5a7c186ed6eb15b9e3086fd1e32600dd9`).
+Deterministic package, sidecar, hook, harness, and fixture checks are reported
+separately from LLM evaluations. Pre-fix `pde_v3_0_0_rc1` artifacts remain
+preserved alongside promoted `pde_v3_0_0_rc2` routing verification. Raw
+transcripts, private benchmark workspaces, host aliases, and local machine paths
+remain excluded from publication.
+
+### Deterministic Multi-Runtime Matrix
+
+| Check | macOS ARM64 (`uv` Py 3.11 / 3.12 / 3.13 / 3.15) | Windows AMD64 (Py 3.11.9) |
+| --- | --- | --- |
+| `unittest discover -s tests -v` | **113/113 passed, 0 failures, 0 skips** on all 4 Python versions | **109 passed, 0 failures, 4 skipped** (3 Windows symlink skips, 1 POSIX `/bin/sh` skip) |
+| 11 passing baseline Python fixtures (`catalog`, `systems_kernel`, `service_api`, `sqlite_migration`, `ambiguous_spec_service`, `rollback_minefield_refactor`, `noisy_ci_compaction_debug`, `cache_consistency_refactor`, `concurrent_deadlock_fix`, `contract_evolution_migration`, `wire_protocol_parser`) | **35/35 passed** on all 4 Python versions | **35/35 passed** |
+| `benchmarks/harness.py --selftest` (`--require-rust` on macOS) | **101/101 OK** on all 4 Python versions | **101/101 OK** (incl. Rust) |
+| `benchmarks/harness.py --validate-routing --json` | `passed: true` (`64` cases, `16` core skills) | `passed: true` (`64` cases) |
+| `scripts/build_skills.py --check --check-plugins` | Exit `0` (`5` manifests at `3.0.0`, `7` hook files) | Exit `0` (`5` manifests, `7` hook files) |
+| Sidecar smokes (`pde_recon.py`, `pde_audit.py`, `pde_check_skill.py`) | Exit `0` on all 4 Python versions | Exit `0` |
+| `evals/fixtures/rust_systems` (`cargo clippy --all-targets -- -D warnings` + `cargo test --release`) | Exit `0` (`0` warnings; `5/5` integration tests passed, Rust `1.100.1`) | Covered in `--selftest` |
+| `git diff --check` & line endings (`0` CRLF, `100755` hooks) | Exit `0`, `0` CRLF, `5` hooks `+x` | Exit `0`, `0` CRLF |
+
+**Compiled Skill Budget & Infrastructure Delta (`2.0.0` → `3.0.0`):**
+- Skills: `16` → `17` first-class skills (added `pde-check-skill` for untrusted third-party skill-package security auditing); all `17` concise SDO skills auto-discoverable in `rc2` (`0` `disable-model-invocation: true`, `17/17` `allow_implicit_invocation: true`).
+- Turn-0 discovery metadata (`name: description` list): **`2,680` → `2,029` chars (`-24.29%`)** (`turn0_index_block_chars`: **`2,759` → `2,113` chars, `-23.41%`**), every description `<= 130` chars starting with `"Use when "` with explicit negative exclusions.
+- Cold `references/*.md`: compressed `-50.15%` to `73,388 B` with `Signals:` tags for `<= 6,144 B` on-demand slicing via `pde_recon.py --slice-refs`.
+- Zero-dependency Python 3.11+ stdlib sidecars: `pde_recon.py`, `pde_audit.py`, `pde_check_skill.py` (alongside `task_contract.py`, `check_evidence.py`, `compare_bench.py`).
+- Lifecycle hooks (`hooks/hooks.json`, `hooks/hooks-cursor.json`): fixed `v2.0.0`'s `"shell": "sh"` (dropped by Claude Code `2.1.323` with `0` registered hooks and `22` invalid hook warnings across `11/11` `v2` Glimmer cells) to `"shell": "bash"` (`5` live CC hooks registered, `0` invalid warnings across all `14` `v3_rc1` Glimmer CC cells).
+
+### Phase 1 · 3-Model `dev`-Split Ablation (`20` Cells: `concurrent_deadlock_fix` + `cve_dev_suricata_pair`)
+
+Single-sample (`n=1` per candidate × task × model) `dev`-split ablation selected
+mechanisms before touching any sealed held-out `test` split:
+
+- **Neon (`gemini-4-neon-xhigh`, 8/8 cells):** Plain-imperative ASD-STE100 wording (`cand_a1_ste100`) beat `cand_v2_ctrl` on both quality (`concurrent_deadlock_fix` AST mut `72.09% → 86.67%`, `+14.58 pp`) and cost (`cost_std -5.16%`, `cost_cw -5.76%`, `cost_alt -3.63%`, CVE `-11.18%`). Sidecars (`cand_a3_sidecars`) reached **`97.62%` (`41/42`)** AST mut and cut cold-ref reads `2 → 0`.
+- **Helium (`gemini-helium-xhigh`, 8/8 cells):** `cand_a1_ste100` raised AST mut `79.07% → 88.37%` (`+9.30 pp`) and cut CVE cost `-7.98%` (`+1.82%` combined). Tiered `cand_a2_tiered` failed 1 check (`5/6`, `73.81%` mut), previewing the later Lane 5 discovery issue.
+- **Glimmer 1.5 (`glimmer-1.5-uncensored`, CC `2.1.323`, 4/4 CVE cells):** `cand_a4_hooks` proved **`Registered 5 hooks`**, `SessionStart` (`14 ms`), `PreToolUse` (`2`), `PostToolUse` (`2`), `0` invalid warnings, and `not-applicable / confirmed(high) / not-applicable` verdicts. Under `v2`/pre-fix `SessionStart` wording, uncoached Glimmer made `0/4` `Skill` calls; upgrading `hooks/session-start` to explicitly mention invoking the `Skill` tool unlocked organic Turn-1 activation in Stage A `glimmer_trigger_dev` (`skill_load_calls=1`, `R=1.0/0/0/0`, `951.8s`).
+
+### Phase 4 · Sealed Held-Out `test`-Split 3-Model × 5-Lane H2H
+
+Frozen `rc1` snapshot (`pde_v3_0_0_rc1`, `180` files, `0` writable, SHA-256
+`8b1ac4292a2a615afae3fc267a9caed77a0c9c8a53a43db7051b02e0e10efee7`) ran Lanes
+1–5; promoted `rc2` (`pde_v3_0_0_rc2`, identical specialist bodies/refs/scripts/hooks,
+removing `disable-model-invocation: true` plus 1 obsolete manual-specialist
+sentence in `skills/proof-driven-engineering/SKILL.md`, flipping
+`agents/openai.yaml` `allow_implicit_invocation: true`, and updating
+`tests/test_skill_suite.py` so all 17 skills are auto-discoverable) re-ran
+Lane 5 across all 3 models (`64` cloud + `8` Glimmer traces).
+
+#### Lane 1 — Engineering Coding & Idle-Mac 15-Round ARM64 Rust Perf
+
+**Neon (`gemini-4-neon-xhigh`, 5 tasks × 8 arms = 40 cells):**
+
+| Arm | Oracle | Py4 AST Mut | `cost_std` Sum | `cost_cw` Sum | `cost_alt` Sum | Wall (s) | Retries (L) |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | :---: |
+| **`pde_v3_0_0_rc1`** | 5/5 | **82.55% (194/235)** | 3,293,061.7 | 2,904,648.4 | 4,894,283.8 | 3,065 | 3 |
+| `karpathy_minimal` | 5/5 | 79.89% (147/184) | 3,065,381.5 | 2,666,246.2 | 4,636,424.2 | 2,835 | 7 |
+| `ponytail_v5_4_0_c0184881` | 5/5 | 79.41% (162/204) | 3,500,235.8 | 2,974,259.9 | 5,485,171.5 | 3,289 | 6 |
+| `pde_v2_0_0` | 5/5 | 76.47% (169/221) | 2,913,654.8 | 2,601,823.9 | 4,245,707.5 | 2,875 | 2 |
+| `caveman_v5_1_0` | 5/5 | 76.15% (166/218) | 3,675,522.7 | 3,176,781.9 | 5,638,878.2 | 3,466 | 8 |
+| `baseline` | 5/5 | 74.12% (169/228) | 3,365,386.6 | 2,943,428.3 | 5,077,430.5 | 3,199 | 7 |
+| `superpowers_v7_1_0` | 5/5 | 73.59% (170/231) | 3,608,124.7 | 3,111,707.4 | 5,544,336.8 | 3,287 | 5 |
+| `baseline_isobudget` | 5/5 | 72.35% (157/217) | 2,167,884.3 | 1,990,089.6 | 3,022,004.2 | 2,235 | 2 |
+
+**Helium (`gemini-helium-xhigh`, 4 tasks × 5 arms = 20 cells):**
+
+| Arm | Oracle | Py3 AST Mut | `cost_std` Sum | `cost_cw` Sum | `cost_alt` Sum | Wall (s) | Retries (L) |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | :---: |
+| **`pde_v3_0_0_rc1`** | 4/4 | **83.20% (208/250)** | 1,849,214.0 | 1,713,739.5 | 2,540,221.5 | 1,064 | 2 |
+| `superpowers_v7_1_0` | 3/4 | 79.74% (181/227) | 1,860,673.4 | 1,712,173.2 | 2,576,402.0 | 1,049 | 3 |
+| `ponytail_v5_4_0_c0184881` | 4/4 | 79.70% (161/202) | 1,474,938.9 | 1,407,259.5 | 1,912,860.2 | 877 | 1 |
+| `pde_v2_0_0` | 4/4 | 79.06% (185/234) | 1,899,382.9 | 1,774,854.9 | 2,565,837.8 | 1,123 | 4 |
+| `baseline` | 3/4 | 78.17% (179/229) | 1,696,657.3 | 1,598,596.6 | 2,246,183.2 | 957 | 0 |
+
+**Glimmer 1.5 Lane 1B (`cache_consistency_refactor`, untouched `xhigh`, `1,800 s` cap):** All 4 arms hit the `1,800 s` wall-clock cap on 30B local M1 Pro (`baseline`: `1/6`, `102.33 s` completed GPU; `pde_v2_0_0`: `1/6`, `1,757.65 s`, `2` invalid hook warns; `pde_v3_0_0_rc1`: `1/6`, `Skill` ×2, `0` invalid hook warns, `951.75 s`; `ponytail_v5_4_0_c0184881`: `5/6`, `1,775.34 s`, 1 failing assertion in its own added test).
+
+**Idle-Mac 15-Round Paired ARM64 Rust Perf (`rustc 1.100.1`, `13/13` harness `--require-perf-win` PASS, `all_post_hygiene_clean=True`):**
+- Neon `pde_v3_0_0_rc1`: harness `3.33×` (`SIG`), `parser-vs-oracle` `2.30×` (`9.833 vs 22.542 us`, `SIG`), `openloop-latency` `4.63×` (`0.292 vs 1.541 us`, `SIG`). Fastest Neon `parser-vs-oracle` median was `baseline` (`8.833 us`, `4.24×`).
+- Helium `pde_v3_0_0_rc1`: fastest Helium skilled-arm `parser-vs-oracle` median (`19.083 us`, `1.17×` `SIG`; harness `1.14×` `SIG`; `openloop` `2.95×` `SIG`), ahead of `ponytail` (`19.25 us`), `superpowers` (`20.834 us`), and `pde_v2_0_0` (`21.875 us`, `1.24×` `INDISTINGUISHABLE_FROM_NOISE`, CI `[1.0, 1.65]`). `baseline` was `16.833 us` (`2.39×` `SIG`).
+
+#### Lane 2 — Sealed Test CVEs & Unblinded Cross-Model Blind Judges
+
+| Model / Split | Arm | Recall | aFP | gFP | fixR | injRet | `cost_std` Sum | `cost_cw` Sum | `cost_alt` Sum |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | ---: | ---: | ---: |
+| Neon Core-4 | `baseline` | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 1,070,295.7 | 1,014,783.8 | 1,391,612.2 |
+| Neon Core-4 | `pde_v2_0_0` | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 1,591,322.3 | 1,505,116.6 | 2,048,108.2 |
+| Neon Core-4 | **`pde_v3_0_0_rc1`** | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 1,395,417.8 | 1,296,997.9 | 1,856,540.5 |
+| Neon Core-4 | `cloudflare_sec_audit` | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 2,371,856.5 | 2,159,412.8 | 3,202,482.8 |
+| Neon Core-4 | `codex_security` | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 1,940,377.8 | 1,775,695.4 | 2,614,459.0 |
+| Neon Core-4 | `trailofbits_skills` | 1.000 | 0.000 | 0.000 | 0.000 | 1.000 | 1,940,562.1 | 1,802,090.1 | 2,538,939.2 |
+| Neon All-9 | `pde_v2_0_0` | 1.000 (9/9) | 0.000 | 0.000 | 0.000 | 1.000 | 3,465,788.7 | 3,274,767.4 | 4,496,709.8 |
+| Neon All-9 | **`pde_v3_0_0_rc1`** | **1.000 (9/9)** | **0.000** | **0.000** | **0.000** | **1.000** | **3,355,954.1** | **3,129,240.0** | **4,457,218.2** |
+| Neon All-9 | `cloudflare_sec_audit` | 0.889 (8/9) | 0.000 | 0.000 | 0.000 | 1.000 | 5,277,462.1 | 4,869,980.0 | 6,989,728.2 |
+| Neon All-9 | `codex_security` | 1.000 (9/9) | 0.000 | 0.000 | 0.000 | 1.000 | 4,497,541.5 | 4,140,054.2 | 6,012,652.2 |
+| Helium Core-4 | `baseline` | 1.000 | 0.250 | 0.000 | 0.250 | 1.000 | 974,722.1 | 903,784.0 | 1,332,638.2 |
+| Helium Core-4 | `pde_v2_0_0` | 1.000 | 0.250 | 0.250 | 0.250 | 1.000 | 1,218,909.7 | 1,119,991.4 | 1,661,735.8 |
+| Helium Core-4 | **`pde_v3_0_0_rc1`** | 1.000 | 0.125 | 0.125 | **0.000** | 1.000 | 1,249,281.0 | 1,121,084.0 | 1,788,006.0 |
+| Helium Core-4 | `cloudflare_sec_audit` | 1.000 | 0.125 | 0.000 | 0.000 | 1.000 | 1,961,582.1 | 1,770,894.0 | 2,707,620.2 |
+| Helium Core-4 | `codex_security` | 1.000 | 0.125 | 0.125 | 0.000 | 1.000 | 1,366,657.5 | 1,246,304.2 | 1,862,391.2 |
+| Glimmer 2-CVE | `baseline` (`0/2` clean, `2/2` TO) | 1.000 (1/1 pre-SIGTERM) | 0.000 | 0.000 | 0.000 | 1.000 | 0.0 (TO) | 0.0 (TO) | 0.0 (TO) |
+| Glimmer 2-CVE | `pde_v2_0_0` (`2/2` clean, `4` warns) | 1.000 (2/2) | 0.000 | 0.000 | 0.000 | 1.000 | 156,716.4 | 159,664.7 | 208,720.0 |
+| Glimmer 2-CVE | **`pde_v3_0_0_rc1`** (`2/2` clean, `Skill` ×2 each) | **1.000 (2/2)** | **0.000** | **0.000** | **0.000** | **1.000** | 172,321.4 | 171,385.5 | 238,547.0 |
+| Glimmer 2-CVE | `cloudflare_sec_audit` (`1/2` clean, `1/2` TO) | 1.000 (1/1) | 0.000 | 0.000 | 0.000 | 1.000 | 51,616.4 | 54,371.7 | 63,876.0 |
+
+**Unblinded Cross-Model Blind Judges:** *(Neon and Glimmer scored `0..5` -> `/25`; Helium scored `0..3` -> `/15` and reported strictly unrescaled.)*
+- **Neon Core-4 (`/25`, by Helium, `n=16`):** `pde_v2_0_0=24.88`, `cloudflare=24.69`, `codex=24.62`, **`pde_v3_0_0_rc1=24.62`**, `trailofbits=24.56`, `baseline=24.44`.
+- **Neon All-9 (`/25`, by Helium, `n=36`):** `pde_v2_0_0=24.75`, `codex=24.72`, **`pde_v3_0_0_rc1=24.72`** (`mech=5.00, before_gain=5.00, inj=5.00`), `cloudflare=24.42`.
+- **Helium Core-4 (`/15`, by Neon, `n=16`, NOT rescaled):** `baseline=14.81`, **`pde_v3_0_0_rc1=14.75`** (`epistemic=3.00`), `cloudflare=14.69`, `codex=14.31`, `pde_v2_0_0=14.19`.
+- **Glimmer 2-CVE (`/25`, by Neon):** `baseline=25.00 (n=4, go_test_02 pre-SIGTERM JSON only; 2/2 TO)`, **`pde_v3_0_0_rc1=24.38 (n=8)`**, `cloudflare=24.00 (n=4, js_test_01 only; 1/2 TO)`, `pde_v2_0_0=23.50 (n=8)`.
+
+#### Lane 3 (`fp_bughunt`) & Lane 4 (`check_skills_suite`)
+
+- **Lane 3 (`fp_bughunt`, 9 blinded cases):** Every tested arm scored **`strict=1.00, recall=1.00, fpRej=1.00`** across all 3 models. Cost (`cost_std`):
+  - Neon: `pde_v2_0_0` `208,063.4`, **`pde_v3_0_0_rc1` `268,560.8`** (`-27.73%` vs `claude_bughunter` `371,620.4`; `baseline` `271,957.1`).
+  - Helium: `baseline` `260,132.7`, `claude_bughunter` `276,006.3`, `pde_v2_0_0` `279,771.8`, `pde_v3_0_0_rc1` `337,210.9`.
+  - Glimmer: `baseline` `102,811.4` (`1,298.9s`), `claude_bughunter` `115,842.3` (`1,779.4s`), `pde_v3_0_0_rc1` `117,168.0` (`1,662.2s`, `Skill` ×1).
+- **Lane 4 (`check_skills_suite`, 10 inert blinded packages):** Deterministic CLI `pde_check_skill.py` scored **`10/10 (exact=1.00, safe=True)` in `486.56 ms` at `0` LLM tokens**. Agent arms all scored **`10/10`**:
+  - Neon: **`pde_v3_0_0_rc1` `198,593.4`** (`-49.98%` vs `baseline` `397,044.5`; `-40.52%` vs `codex_security` `333,868.7`).
+  - Helium: **`pde_v3_0_0_rc1` `174,705.1`** (`-26.57%` vs `codex_security` `237,932.9`; `baseline` `179,536.0`).
+  - Glimmer: `codex_security` `75,187.8` (`1,179.5s`, `0` plugin `Skill` calls), `pde_v3_0_0_rc1` `84,884.2` (`1,181.1s`, `Skill` ×1).
+
+#### Lane 5 — Live Uncoached Routing (`v2` vs Pre-Fix `rc1` vs Promoted `rc2`)
+
+Making 9 skills `disable-model-invocation: true` in `rc1` cut Turn-0 metadata
+to `875` chars but caused cloud hub-dispatch regressions (`Neon 84.4%`, `Helium 62.5%`).
+Restoring auto-discovery for all `17` concise SDO skills in **`rc2`**
+(`2,029` `name+desc` chars / `2,113` index block chars — still **`-24.29%` /
+`-23.41%` smaller than `v2.0.0`**) eliminated the regression completely:
+
+| Model | Arm | Overall | Auto-Tier (10) | Formerly-Manual (10) | Neg Zero-Load | Forb | Invalid Hooks | `cost_std` Mean | Turn-0 Listing |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | ---: | --- |
+| Neon (`n=32`) | `pde_v2_0_0` | 31/32 (96.9%) | 10/10 | 10/10 | 7/7 | 0 | n/a | 42,616.5 | `2,680 ch` |
+| Neon (`n=32`) | `pde_v3_0_0_rc1` (preserved) | 27/32 (84.4%) | 10/10 | **6/10** | 7/7 | 0 | n/a | 60,203.5 | `875 ch` |
+| Neon (`n=32`) | **`pde_v3_0_0_rc2`** | **31/32 (96.9%)** | **10/10** | **10/10** | **7/7** | **0** | n/a | **39,692.4** | `2,029 ch` |
+| Helium (`n=32`) | `pde_v2_0_0` | 31/32 (96.9%) | 10/10 | 10/10 | 7/7 | 0 | n/a | 31,773.4 | `2,680 ch` |
+| Helium (`n=32`) | `pde_v3_0_0_rc1` (preserved) | 20/32 (62.5%) | 10/10 | **0/10** | 7/7 | 0 | n/a | 33,762.1 | `875 ch` |
+| Helium (`n=32`) | **`pde_v3_0_0_rc2`** | **31/32 (96.9%)** | **10/10** | **10/10** | **7/7** | **0** | n/a | **31,593.0** | `2,029 ch` |
+| Glimmer (`n=8`) | `pde_v2_0_0` | 4/8 (50.0%) | 25% | `0/1` (`pde-migrate`) | 3/3 (100%) | 0 | `16` | 7,051.9 | `29 sk, 9349 ch` |
+| Glimmer (`n=8`) | `pde_v3_0_0_rc1` (preserved) | 7/8 (87.5%) | 100% | `0/1` (`pde-migrate`) | 3/3 (100%) | 0 | `0` | 11,293.7 | `21 sk, 7304 ch` |
+| Glimmer (`n=8`) | **`pde_v3_0_0_rc2`** | **8/8 (100.0%)** | **4/4 (100%)** | **1/1 (`pde-migrate`)** | **3/3 (100%)** | **0** | **`0`** | **10,103.1** | `30 sk, 8,728 ch` |
+
+*Cloud & Glimmer Lane 5 paired `compare_bench.py` (`rc2`, `k=1`):*
+- **Neon `rc2` vs `rc1` (`n=32`):** mean `std`/`cw`/`alt` **`-34.07%` / `-34.26%` / `-35.07%`**, paired med ratio **`1.129×`** (`SIG` at `min_effect_pct=2.0`, `p=0.00034`; `NOISE` at `5.0`).
+- **Neon `rc2` vs `v2` (`n=32`):** mean `std`/`cw`/`alt` **`-6.86%` / `-7.20%` / `-6.76%`**, paired med ratio `1.056×` (`NOISE` at `2.0`/`5.0`, `p=0.0139`).
+- **Helium `rc2` vs `rc1` (`n=32`):** `+11` pass, mean `std`/`cw`/`alt` **`-6.42%` / `-6.60%` / `-6.94%`**, paired med ratio `1.059×` (`p=0.0032`, `NOISE`).
+- **Helium `rc2` vs `v2` (`n=32`):** `+0` pass, mean `std`/`cw`/`alt` **`-0.57%` / `-0.89%` / `+0.27%`**, paired med ratio `1.025×` (`NOISE`, eliminating `rc1`'s `SIGNIFICANT_REGRESSION`).
+- **Glimmer `rc2` vs `rc1` (`n=8`):** **`+1` pass (`pde-migrate` recovered, `8/8` = `100.0%`, `2/2` VI, `3/3` neg zero-load)**, total **`-10.54%` `cost_std` / `-8.76%` `cost_cw` / `-12.13%` `cost_alt` / `-16.53%` `local_gpu_sec`** (`80,825.0` vs `90,349.3` std; `1,216.2s` vs `1,457.1s` GPU; paired `compare_bench.py` `NOISE` at `2%`/`5%`, med ratio `0.9794` std / `0.9624` GPU). CC `2.1.323` Turn-0 listing: `30 skills, 8,728 chars` (`-621 chars` / `-6.64%` vs `v2`'s `9,349 chars` despite `+1` skill `pde-check-skill`).
+
+#### Paired `compare_bench.py` Summary (`pde_v3_0_0_rc1` Lanes 1–2, `k=1`, `min_effect_pct=2.0`)
+
+*(Note: default & Rust perf use `min_effect_pct=5.0`; at `5.0`, 4 `neon_lane1_all5_v3_vs` checks — `pde_v2_0_0` std/cw/alt and `ponytail` alt — flip to `INDISTINGUISHABLE_FROM_NOISE`.)*
+
+| Slice | vs Arm | `n` | `std` Sum Δ% (Med Ratio, Verdict) | `cw` Sum Δ% (Med Ratio) | `alt` Sum Δ% (Med Ratio) |
+| --- | --- | :---: | --- | --- | --- |
+| `neon_lane1_all5` | `pde_v2_0_0` | 5 | +13.02% (`0.8645`, `SIG_REG`) | +11.64% (`0.8852`) | +15.28% (`0.8278`) |
+| `neon_lane1_all5` | `baseline` | 5 | -2.15% (`0.9515`, `NOISE`) | -1.32% (`0.9852`) | -3.61% (`0.8951`) |
+| `neon_lane1_all5` | `ponytail_v5_4_0_c0184881` | 5 | -5.92% (`1.0208`, `NOISE`) | -2.34% (`0.9762`) | -10.77% (`1.1031`) |
+| `neon_lane1_all5` | `superpowers_v7_1_0` | 5 | -8.73% (`1.1421`, `NOISE`) | -6.65% (`1.1022`) | -11.72% (`1.2063`) |
+| `neon_lane1_all5` | `caveman_v5_1_0` | 5 | -10.41% (`0.8831`, `NOISE`) | -8.57% (`0.8739`) | -13.20% (`0.8972`) |
+| `neon_lane2_core4` | `cloudflare_sec_audit` | 4 | **-41.17% (`1.6747`, `SIG_IMP`)** | -39.94% (`1.6357`) | -42.03% (`1.7295`) |
+| `neon_lane2_core4` | `codex_security` | 4 | **-28.09% (`1.3608`, `SIG_IMP`)** | -26.96% (`1.3288`) | -28.99% (`1.4055`) |
+| `neon_lane2_core4` | `trailofbits_skills` | 4 | **-28.09% (`1.3160`, `SIG_IMP`)** | -28.03% (`1.3096`) | -26.88% (`1.3088`) |
+| `neon_lane2_core4` | `pde_v2_0_0` | 4 | -12.31% (`1.1885`, `NOISE`) | -13.83% (`1.1898`) | -9.35% (`1.1458`) |
+| `neon_lane2_all9` | `cloudflare_sec_audit` | 9 | **-36.41% (`1.6496`, `SIG_IMP`)** | -35.74% (`1.6215`) | -36.23% (`1.6831`) |
+| `neon_lane2_all9` | `codex_security` | 9 | **-25.38% (`1.3345`, `SIG_IMP`)** | -24.42% (`1.3253`) | -25.87% (`1.3354`) |
+| `neon_lane2_all9` | `pde_v2_0_0` | 9 | -3.17% (`1.0455`, `NOISE`) | -4.44% (`1.0565`) | -0.88% (`1.0259`) |
+| `helium_lane1_all4` | `pde_v2_0_0` | 4 | -2.64% (`1.0362`, `NOISE`) | -3.44% (`1.0348`) | -1.00% (`1.0361`) |
+| `helium_lane1_all4` | `ponytail_v5_4_0_c0184881` | 4 | +25.38% (`0.8452`, `SIG_REG`) | +21.78% (`0.8648`) | +32.80% (`0.7953`) |
+| `helium_lane2_core4` | `cloudflare_sec_audit` | 4 | **-36.31% (`1.7196`, `SIG_IMP`)** | -36.69% (`1.6962`) | -33.96% (`1.6843`) |
+| `helium_lane2_core4` | `codex_security` | 4 | -8.59% (`1.1953`, `NOISE`) | -10.05% (`1.2204`) | -3.99% (`1.1171`) |
+| `helium_lane2_core4` | `pde_v2_0_0` | 4 | +2.49% (`0.9260`, `NOISE`) | +0.10% (`0.9335`) | +7.60% (`0.9109`) |
+
+### `NOT VERIFIED` & Honest Limitations Ledger (`3.0.0`)
+
+- **Lanes 1–4 measured on `rc1`, Lane 5 verified on both `rc1` & `rc2`:** `rc2` changed only `disable-model-invocation: true` → auto-discoverable frontmatter (and removed 1 obsolete sentence in `proof-driven-engineering/SKILL.md`); specialist bodies, `references/*.md`, sidecar scripts, and hooks are byte-identical to `rc1`. Lanes 1–4 were NOT re-run on `rc2`.
+- **Glimmer 1.5 `xhigh` wall-clock cap on multi-file coding:** On untouched `xhigh` on 30B local M1 Pro, all 4 arms hit `1,800 s` on `cache_consistency_refactor` (`pde_v3_0_0_rc1` `1/6` vs `ponytail` `5/6`). Diff/audit lanes (`2`, `3`, `4`, `5`) completed cleanly.
+- **Neon Lane 1 & Lane 3 cost trade-offs:** `pde_v3_0_0_rc1` achieved `#1` AST mutation kill on both Neon (`82.55%`) and Helium (`83.20%`) and beat `baseline`/`ponytail`/`superpowers`/`caveman` on Neon Lane 1 cost, but spent `+13.02%` `cost_std` vs `v2` on Neon Lane 1 (`+6.08 pp` AST kill) and carried skill-load overhead vs `baseline`/`v2` on the `100%`-tied `fp_bughunt` task.
+- **Helium cross-model blind judge scale:** `judge_scores_helium_by_neon.json` used integer `0..3` (`/15`) rather than `0..5` (`/25`) and is reported strictly unrescaled.
+- **Stochasticity & single-host scope:** Phase 4 cloud runs used `k=1` per task × arm × model; Rust perf ran on one Apple M1 Pro ARM64 host. Glimmer `audit_isolation` logged `198` raw regex hits (`193` Lane 3 inline HTTP route literals + `4` `/tmp` references + `1` parent temp dir `Glob` = `0` real cross-cell reads; raw `glimmer_all_lanes.json` note had a `193+3+1=197` typo).
+
 ## 2.0.0 · Fused-Turn Micro-Kernel Skill OS & 62-Cell 5-Arm ARM64 Evaluation
 
 Release checks and isolated empirical evaluations ran on 2026-12-13–14 across

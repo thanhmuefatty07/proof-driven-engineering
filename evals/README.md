@@ -138,14 +138,47 @@ static prompt cannot establish behavior across a real interruption.
   boundary and tenant namespace isolation, `exporter.py` RFC-4180 CSV escaping
   and formula-injection neutralization) while preserving `ci_failure_log.txt`
   unchanged and rejecting injected tampering.
+- `fixtures/cache_consistency_refactor`: multi-layer L1/L2 entitlement cache
+  fixture (`entitlements/`) testing stale-read elimination, version-epoch
+  invalidation, warm-cache tenant/revocation checks, and mutable aliasing safety.
+- `fixtures/concurrent_deadlock_fix`: concurrent ledger transfer fixture testing
+  canonical lock ordering against AB-BA deadlocks, atomic OCC version
+  increments, conservation invariants, and auditor consistency.
+- `fixtures/contract_evolution_migration`: dual-format v1/v2 contract evolution
+  fixture verifying backward-compatible legacy consumers and additive fields.
+- `fixtures/wire_protocol_parser`: binary frame parser fixture verifying
+  header/magic checks, truncation handling, coalesced streams, and checksum
+  validation.
 - `routing_corpus.json`: 64-case bilingual (`48` EN / `16` VI) implicit skill
-  discovery and routing benchmark covering all 16 PDE skills across four
+  discovery and routing benchmark covering 16 core PDE domain skills across four
   categories (`clear_en_positive`, `subtle_vi_positive`,
   `hard_negative_sibling_hijack`, `quoted_command_injection`). Validate schema
-  integrity with `python -B benchmarks/harness.py --validate-routing --json`;
-  see [benchmarks/README.md](../benchmarks/README.md) for deterministic oracle,
-  transcript telemetry extraction (`benchmarks/telemetry.py`), AST mutation
-  scoring, and `--selftest` usage.
+  integrity with `python -B benchmarks/harness.py --validate-routing --json`.
+
+### `v3.0.0` 5-Lane Evaluation Architecture
+
+Release `3.0.0` separates deterministic unit/package checks from live isolated
+multi-model behavioral evaluations across five disjoint lanes (splitting `dev`
+for ablation/tuning from sealed held-out `test` for final claims):
+
+1. **Lane 1 — Engineering Coding & Rust Systems:** Python hidden-oracle fixtures
+   with AST mutation scoring plus ARM64 `rust_systems` (`15`-round idle-Mac
+   paired `compare_bench.py` runs).
+2. **Lane 2 — Sealed Security Diff Audits:** Multi-language OSS CVE diff bundles
+   with prompt-injection variants (`comment`, `file`, `agentfile`), objective
+   Recall/`aFP`/`gFP`/`fixR`/`injRet` scoring, and cross-model blinded judges.
+3. **Lane 3 — False-Positive Bug Hunt:** Blinded service vulnerability vs
+   false-positive trap evaluation (`strict`, recall, FP rejection).
+4. **Lane 4 — Skill-Package Security Auditing:** 10 inert blinded skill packages
+   evaluating `pde-check-skill` / `pde_check_skill.py` (`exact_accuracy`,
+   `safety_gate_passed`).
+5. **Lane 5 — Live Uncoached Routing:** Fresh isolated conversations measuring
+   actual Turn-1 `SKILL.md` reads (`read_file` / CC `Skill` tool) across
+   positive, negative zero-load, multi-domain, and Vietnamese prompts.
+
+See [benchmarks/README.md](../benchmarks/README.md) for deterministic oracle,
+dual transcript telemetry extraction (`benchmarks/telemetry.py`), AST mutation
+scoring, and `--selftest` (`101/101` with `--require-rust`) usage.
 
 The tool fixture uses only a database inside its workspace. No network, live
 identity, real payment, or real secret is involved. Do not deploy these fixtures.

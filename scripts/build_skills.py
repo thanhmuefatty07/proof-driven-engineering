@@ -27,14 +27,25 @@ SPECIALIST_SKILLS = (
     "pde-operate",
     "pde-release",
     "pde-verify",
+    "pde-check-skill",
 )
 ALL_SKILLS = (ROUTER_SKILL, *SPECIALIST_SKILLS)
 
 SKILL_SCRIPTS: dict[str, tuple[str, ...]] = {
-    ROUTER_SKILL: ("task_contract.py", "check_evidence.py", "compare_bench.py"),
+    ROUTER_SKILL: (
+        "task_contract.py",
+        "check_evidence.py",
+        "compare_bench.py",
+        "pde_recon.py",
+        "pde_audit.py",
+        "pde_check_skill.py",
+    ),
     "pde-optimize": ("compare_bench.py",),
     "pde-systems": ("compare_bench.py",),
     "pde-verify": ("task_contract.py", "check_evidence.py"),
+    "pde-review": ("pde_recon.py", "pde_audit.py"),
+    "pde-security": ("pde_recon.py", "pde_audit.py"),
+    "pde-check-skill": ("pde_check_skill.py",),
 }
 
 ANTIGRAVITY_ALLOWED_FIELDS = frozenset(
@@ -51,7 +62,7 @@ ANTIGRAVITY_ALLOWED_FIELDS = frozenset(
         "disabled",
     }
 )
-EXPECTED_PLUGIN_VERSION = "2.0.0"
+EXPECTED_PLUGIN_VERSION = "3.0.0"
 ZIP_FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 
 
@@ -266,7 +277,12 @@ def check_plugins(repo_root: Path = REPO_ROOT) -> list[str]:
         if not isinstance(hc_map, dict):
             errors.append("hooks/hooks-cursor.json requires top-level 'hooks' object")
         else:
-            for event_name, expected_script in (("sessionStart", "session-start"), ("preCompact", "pre-compact")):
+            for event_name, expected_script in (
+                ("sessionStart", "session-start"),
+                ("preCompact", "pre-compact"),
+                ("beforeShellExecution", "pre-tool-guard"),
+                ("afterShellExecution", "post-tool-compact"),
+            ):
                 entries = hc_map.get(event_name)
                 if not isinstance(entries, list) or not entries:
                     errors.append(f"hooks/hooks-cursor.json missing {event_name} hook definition")
@@ -284,7 +300,12 @@ def check_plugins(repo_root: Path = REPO_ROOT) -> list[str]:
         if not isinstance(hooks_map, dict):
             errors.append("hooks/hooks.json requires top-level 'hooks' object")
         else:
-            for event_name, expected_script in (("SessionStart", "session-start"), ("PreCompact", "pre-compact")):
+            for event_name, expected_script in (
+                ("SessionStart", "session-start"),
+                ("PreCompact", "pre-compact"),
+                ("PreToolUse", "pre-tool-guard"),
+                ("PostToolUse", "post-tool-compact"),
+            ):
                 entries = hooks_map.get(event_name)
                 if not isinstance(entries, list) or not entries:
                     errors.append(f"hooks/hooks.json missing {event_name} hook definition")
@@ -299,8 +320,27 @@ def check_plugins(repo_root: Path = REPO_ROOT) -> list[str]:
                     errors.append(
                         f"hooks/hooks.json {event_name} must invoke run-hook.cmd {expected_script}"
                     )
+            for event_name, entries in hooks_map.items():
+                if not isinstance(entries, list):
+                    continue
+                for idx, entry in enumerate(entries):
+                    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                        continue
+                    for h_idx, h in enumerate(entry["hooks"]):
+                        if isinstance(h, dict) and h.get("type") == "command":
+                            if h.get("shell") not in ("bash", "powershell"):
+                                errors.append(
+                                    f"hooks/hooks.json {event_name}[{idx}].hooks[{h_idx}] invalid shell={h.get('shell')!r}; "
+                                    "must be 'bash' or 'powershell'"
+                                )
 
-    for rel in ("hooks/session-start", "hooks/pre-compact", "hooks/run-hook.cmd"):
+    for rel in (
+        "hooks/session-start",
+        "hooks/pre-compact",
+        "hooks/pre-tool-guard",
+        "hooks/post-tool-compact",
+        "hooks/run-hook.cmd",
+    ):
         path = root / rel
         if not path.is_file():
             errors.append(f"Missing hook script: {rel}")
@@ -310,6 +350,12 @@ def check_plugins(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.append(f"Hook script must use LF line endings (found CRLF): {rel}")
         if rel != "hooks/run-hook.cmd" and not raw.startswith(b"#!/bin/sh\n"):
             errors.append(f"POSIX hook must start with '#!/bin/sh': {rel}")
+
+    skills_root = root / "skills"
+    if skills_root.is_dir():
+        for forbidden_name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            for hit in sorted(skills_root.rglob(forbidden_name)):
+                errors.append(f"Forbidden nested agent file inside skills/: {hit.relative_to(root).as_posix()}")
 
     return errors
 
@@ -334,7 +380,7 @@ def export(destination: Path, name: str, files: dict[str, bytes], archive: bool)
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Build clean portable PDE 2.0 skill packages (standalone router or 16-skill suite)"
+        description="Build clean portable PDE 3.0 skill packages (standalone router or 17-skill suite)"
     )
     parser.add_argument("destination", type=Path, nargs="?")
     parser.add_argument(
@@ -342,7 +388,7 @@ def main() -> int:
         "--suite",
         dest="split",
         action="store_true",
-        help="Export all 16 clean skills (proof-driven-engineering + 15 pde-* specialists)",
+        help="Export all 17 clean skills (proof-driven-engineering + 16 pde-* specialists)",
     )
     parser.add_argument("--zip", action="store_true", help="Write one archive per skill")
     parser.add_argument(
@@ -358,7 +404,7 @@ def main() -> int:
             for err in plugin_errors:
                 print(f"Plugin check failed: {err}", file=sys.stderr)
             return 1
-        print("Plugin manifests and hooks validated (5 manifests, 5 hook files).")
+        print("Plugin manifests and hooks validated (5 manifests, 7 hook files).")
         if args.destination is None:
             return 0
 

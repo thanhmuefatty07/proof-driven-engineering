@@ -651,6 +651,854 @@ class TelemetryExtractorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Inconsistent pair_id"):
             self.mod.process_batch_manifest(inconsistent_manifest, baseline_arm="baseline")
 
+    def test_claude_stream_json_full_extraction_and_three_cost_lenses(self):
+        secret_root = "/tmp/pde_cell_supersecret_alice"
+        skill_path = f"{secret_root}/_skills_pde/pde-diagnose/SKILL.md"
+        ref_path = f"{secret_root}/_skills_pde/pde-diagnose/references/check.md"
+        transcript = _write_jsonl(
+            self.root / "claude_stream.jsonl",
+            [
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "cwd": f"/private{secret_root}",
+                    "session_id": "sess-1",
+                    "mcp_servers": [],
+                    "model": "glimmer-1.5-uncensored",
+                    "memory_paths": {"auto": f"{secret_root}/.claude_cfg/projects/x/memory/"},
+                },
+                # Turn 1 thinking token stream: 1 + 9 + 10 = 20
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1, "estimated_tokens_delta": 1},
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 10, "estimated_tokens_delta": 9},
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 20, "estimated_tokens_delta": 10},
+                # Turn 1 split across 2 assistant events sharing the SAME message.id
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T18:58:25.000Z",
+                    "message": {
+                        "id": "msg_turn_1",
+                        "role": "assistant",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [{"type": "thinking", "thinking": "Plan step one."}],  # 14 chars
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T18:58:25.100Z",
+                    "message": {
+                        "id": "msg_turn_1",
+                        "role": "assistant",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "call_1", "name": "Read", "input": {"file_path": skill_path}},
+                            {"type": "tool_use", "id": "call_2", "name": "Read", "input": {"file_path": ref_path}},
+                        ],
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                },
+                {
+                    "type": "user",
+                    "timestamp": "2026-12-23T18:58:25.200Z",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "call_1", "content": "skill body"},
+                            {"type": "tool_result", "tool_use_id": "call_2", "content": [{"type": "text", "text": "ref body"}]},
+                        ],
+                    },
+                },
+                # Turn 2 thinking token stream resets: 25 + 34 = 59 -> total 79
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 25, "estimated_tokens_delta": 25},
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 59, "estimated_tokens_delta": 34},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T18:58:38.000Z",
+                    "message": {
+                        "id": "msg_turn_2",
+                        "role": "assistant",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [{"type": "thinking", "thinking": "Finalize answer."}],  # 16 chars -> total 30
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T18:58:38.500Z",
+                    "message": {
+                        "id": "msg_turn_2",
+                        "role": "assistant",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [{"type": "text", "text": "OK"}],  # 2 chars
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                },
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "num_turns": 2,
+                    "duration_ms": 125400,
+                    "duration_api_ms": 124800,
+                    "usage": {
+                        "input_tokens": 500,
+                        "cache_creation_input_tokens": 10000,
+                        "cache_read_input_tokens": 8000,
+                        "output_tokens": 200,
+                        "output_tokens_details": {"thinking_tokens": 0},
+                    },
+                    "modelUsage": {
+                        "glimmer-1.5-uncensored": {
+                            "inputTokens": 500,
+                            "outputTokens": 200,
+                            "cacheReadInputTokens": 8000,
+                            "cacheCreationInputTokens": 10000,
+                            "costUSD": 0.05,
+                            "contextWindow": 131072,
+                            "maxOutputTokens": 32000,
+                            "thinkingTokens": 0,
+                        },
+                        "/bad/local/path/model": {"inputTokens": 999},  # must be sanitized out
+                    },
+                },
+            ],
+        )
+
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["transcript_format"], "claude_stream_json")
+        self.assertEqual(m["llm_turns"], 2)
+        self.assertEqual(m["num_turns"], 2)
+        self.assertEqual(m["tool_calls"], 2)
+        self.assertEqual(m["input_tokens"], 500)
+        self.assertEqual(m["uncached_input_tokens"], 500)
+        self.assertEqual(m["cache_creation_input_tokens"], 10000)
+        self.assertEqual(m["cache_read_input_tokens"], 8000)
+        self.assertEqual(m["cache_read_tokens"], 8000)
+        self.assertEqual(m["total_input_tokens"], 18500)
+        self.assertEqual(m["output_tokens"], 200)
+
+        # 3 cost/resource lenses:
+        # std = 1.0*(500+10000) + 0.10*8000 + 4.0*200 = 10500 + 800 + 800 = 12100.0
+        # alt = 1.0*(500+10000) + 0.25*8000 + 5.0*200 = 10500 + 2000 + 1000 = 13500.0
+        # cache_write = 1.25*10000 + 1.0*500 + 0.05*8000 + 4.0*200 = 12500 + 500 + 400 + 800 = 14200.0
+        # local_gpu_sec = 124.8, thinking_tokens = 79
+        self.assertEqual(m["cost_units_std"], 12100.0)
+        self.assertEqual(m["cost_units_alt"], 13500.0)
+        self.assertEqual(m["cost_units_cache_write"], 14200.0)
+        self.assertEqual(m["duration_api_ms"], 124800)
+        self.assertEqual(m["local_gpu_sec"], 124.8)
+        self.assertEqual(m["transcript_wall_sec"], 125.4)
+        self.assertEqual(m["thinking_chars"], 30)
+        self.assertEqual(m["hidden_thinking_chars"], 30)
+        self.assertEqual(m["thinking_tokens"], 79)
+        self.assertEqual(m["visible_chatter_chars"], 2)
+
+        self.assertEqual(m["skill_load_calls"], 2)
+        self.assertEqual(m["skill_load_turns"], 1)
+        self.assertEqual(m["distinct_skill_files"], 1)
+        self.assertEqual(m["distinct_ref_files"], 1)
+        self.assertEqual(m["models"], ["glimmer-1.5-uncensored"])
+        self.assertIn("glimmer-1.5-uncensored", m["modelUsage"])
+        self.assertNotIn("/bad/local/path/model", m["modelUsage"])
+
+        serialized = json.dumps(m)
+        for forbidden in ("supersecret_alice", "SKILL.md", "/bad/local/path"):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_claude_stream_json_fallback_without_result_event(self):
+        # Truncated/timed-out Claude Code stream without final `result` event.
+        transcript = _write_jsonl(
+            self.root / "claude_partial.jsonl",
+            [
+                {"type": "system", "subtype": "init", "model": "claude-sonnet-4-6", "mcp_servers": []},
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 12},
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 35},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T19:00:00Z",
+                    "message": {
+                        "id": "msg_1",
+                        "model": "claude-sonnet-4-6",
+                        "content": [{"type": "thinking", "thinking": "abcde"}],
+                        "usage": {
+                            "input_tokens": 400,
+                            "cache_creation_input_tokens": 2000,
+                            "cache_read_input_tokens": 1000,
+                            "output_tokens": 50,
+                        },
+                    },
+                },
+                # Same msg_1 repeated for text block -> must NOT double-count usage or turns!
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T19:00:05Z",
+                    "message": {
+                        "id": "msg_1",
+                        "model": "claude-sonnet-4-6",
+                        "content": [
+                            {"type": "tool_use", "id": "tu_1", "name": "Skill", "input": {"skill": "pde-diagnose"}}
+                        ],
+                        "usage": {
+                            "input_tokens": 400,
+                            "cache_creation_input_tokens": 2000,
+                            "cache_read_input_tokens": 1000,
+                            "output_tokens": 80,
+                        },
+                    },
+                },
+                {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 15},
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-23T19:00:10Z",
+                    "message": {
+                        "id": "msg_2",
+                        "model": "claude-sonnet-4-6",
+                        "content": [{"type": "text", "text": "done"}],
+                        "usage": {
+                            "input_tokens": 100,
+                            "cache_creation_input_tokens": 0,
+                            "cache_read_input_tokens": 3000,
+                            "output_tokens": 40,
+                        },
+                    },
+                },
+            ],
+        )
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["transcript_format"], "claude_stream_json")
+        self.assertEqual(m["llm_turns"], 2)
+        self.assertEqual(m["input_tokens"], 500)
+        self.assertEqual(m["cache_creation_input_tokens"], 2000)
+        self.assertEqual(m["cache_read_input_tokens"], 4000)
+        self.assertEqual(m["output_tokens"], 120)
+        self.assertEqual(m["thinking_tokens"], 50)  # 35 + 15
+        self.assertEqual(m["local_gpu_sec"], 0.0)
+        self.assertEqual(m["transcript_wall_sec"], 10.0)
+        self.assertEqual(m["skill_load_calls"], 1)
+        self.assertEqual(m["distinct_skill_files"], 1)
+
+    def test_skill_path_re_excludes_scripts_py_and_separates_distinct_counts(self):
+        # Direct SKILL_PATH_RE non-false-positive checks for scripts/*.py
+        for non_skill in (
+            "/tmp/_skills_pde_v2/proof-driven-engineering/scripts/compare_bench.py",
+            "/tmp/skills/proof-driven-engineering/scripts/pde_verify.py",
+            "python3 scripts/compare_bench.py --json out.json",
+            "python3 /tmp/_skills_v2/proof-driven-engineering/scripts/compare_bench.py --out notes.md",
+            "/Users/alice/skills/pde-test/references/scripts/helper.py",
+        ):
+            self.assertIsNone(
+                self.mod.SKILL_PATH_RE.search(non_skill),
+                f"SKILL_PATH_RE falsely matched script path: {non_skill}",
+            )
+
+        transcript = _write_jsonl(
+            self.root / "skill_distinct.jsonl",
+            [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 500,
+                    "cache_read_tokens": 1000,
+                    "output_tokens": 100,
+                    "tool_calls": [
+                        # Script invocations & reads -> MUST NEVER count as skill loads!
+                        {
+                            "name": "run_command",
+                            "args": {
+                                "CommandLine": "python3 /tmp/_skills_pde_v2/proof-driven-engineering/scripts/compare_bench.py a.json"
+                            },
+                        },
+                        {
+                            "name": "read_file",
+                            "args": {
+                                "Path": "/tmp/_skills_pde_v2/proof-driven-engineering/scripts/pde_audit.py"
+                            },
+                        },
+                        {
+                            "name": "run_command",
+                            "args": {"CommandLine": "python3 scripts/compare_bench.py --out report.md"},
+                        },
+                        # Chunked/repeated reads of SAME SKILL.md (2 calls, 1 distinct skill)
+                        {
+                            "name": "read_file",
+                            "args": {
+                                "Path": "/tmp/_skills_pde_v2/pde-diagnose/SKILL.md",
+                                "StartLine": 1,
+                                "EndLine": 50,
+                            },
+                        },
+                        {
+                            "name": "read_file",
+                            "args": {
+                                "Path": "/tmp/_skills_pde_v2/pde-diagnose/SKILL.md",
+                                "StartLine": 51,
+                                "EndLine": 120,
+                            },
+                        },
+                        # Second distinct SKILL.md
+                        {
+                            "name": "read_file",
+                            "args": {"Path": "/tmp/_skills_pde_v2/pde-test/SKILL.md"},
+                        },
+                        # Repeated read of SAME reference file + second distinct reference file
+                        {
+                            "name": "read_file",
+                            "args": {"Path": "/tmp/_skills_pde_v2/pde-diagnose/references/check.md"},
+                        },
+                        {
+                            "name": "read_file",
+                            "args": {"Path": "/tmp/_skills_pde_v2/pde-diagnose/references/check.md"},
+                        },
+                        {
+                            "name": "read_file",
+                            "args": {"Path": "/tmp/_skills_pde_v2/pde-diagnose/references/sub/deep.md"},
+                        },
+                    ],
+                },
+                *[{"type": "GENERIC", "status": "DONE", "content": "ok"} for _ in range(9)],
+            ],
+        )
+
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["skill_load_calls"], 6)
+        self.assertEqual(m["skill_load_turns"], 1)
+        self.assertEqual(m["distinct_skill_files"], 2)
+        self.assertEqual(m["distinct_ref_files"], 2)
+        # Verify Antigravity 3rd lens defaults
+        self.assertEqual(m["transcript_format"], "antigravity")
+        self.assertEqual(m["local_gpu_sec"], 0.0)
+        self.assertEqual(m["thinking_tokens"], 0)
+        # cost_units_cache_write with cache_write=0: 1.0*500 + 0.05*1000 + 4.0*100 = 950.0
+        self.assertEqual(m["cost_units_cache_write"], 950.0)
+
+    def test_transport_failure_detection_and_separation_from_logic_retries(self):
+        transcript = _write_jsonl(
+            self.root / "transport_vs_logic.jsonl",
+            [
+                # Turn 1: CreateProcessW 32KB crash ("Command failed to run:") with status=DONE and no exit code
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ssh mac huge_payload_1"}},
+                    ],
+                },
+                {
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Command failed to run: fork/exec CreateProcessW: The filename or extension is too long.",
+                },
+                # Turn 2: Retry fails with "error decoding base64" on stderr even though exit code says 0!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ssh mac 'base64 -d > f.py'"}},
+                    ],
+                },
+                {
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Command exited with code 0.\n\nCommand output:\nerror decoding base64\n",
+                },
+                # Turn 3: Another base64 decode failure -> 2nd transport retry!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ssh mac 'base64 -d > f2.py'"}},
+                    ],
+                },
+                {
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Command exited with code 1.\nerror decoding base64",
+                },
+                # Turn 4: Clean recovery via edit + read of a file mentioning "error decoding base64" (MUST NOT fail!)
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "app.py"}},
+                        {"name": "read_file", "args": {"Path": "notes.txt"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "ok"},
+                {"type": "GENERIC", "status": "DONE", "content": "error decoding base64"},
+                # Turn 5 & 6: Logic failure followed by logic retry (unit test exit 1 -> exit 1)
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_logic.py"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nAssertionError"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_logic.py -k foo"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nAssertionError"},
+            ],
+        )
+
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["transport_retry_events"], 2)
+        self.assertEqual(m["logic_retry_events"], 1)
+        self.assertEqual(m["retry_loop_events"], 3)
+
+    def test_parallel_batch_preserves_failure_across_same_turn_ec0(self):
+        transcript = _write_jsonl(
+            self.root / "parallel_batch.jsonl",
+            [
+                # Turn 1: Parallel batch [failing cmd, silent ec=0 cmd] -> ec=0 MUST NOT clear failure!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_a.py"}},
+                        {"name": "run_command", "args": {"CommandLine": "echo heartbeat"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nFAILED"},
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\nheartbeat"},
+                # Turn 2: Next failing command MUST be caught as logic_retry_events = 1!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_b.py"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nFAILED"},
+                # Turn 3: Reverse parallel order [silent ec=0 cmd, failing cmd] -> ec=0 MUST NOT clear Turn 2 failure mid-turn!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "echo check"}},
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_c.py"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\ncheck"},
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nFAILED"},
+                # Turn 4: Clean whole-turn success (no failures) clears last_cmd_failed at turn boundary
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "echo clean_turn"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\nclean_turn"},
+                # Turn 5: Fresh distinct failure after clean Turn 4 -> NOT a retry!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "pytest test_d.py"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1.\nFAILED"},
+                # Turn 6: Transport parallel batch [CreateProcessW crash, silent ec=0] -> preserved to Turn 7!
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "fix.py"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "ok"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ssh mac payload_big"}},
+                        {"name": "run_command", "args": {"CommandLine": "echo ok"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command failed to run: CreateProcessW 32KB limit"},
+                {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\nok"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "input_tokens": 100,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 20,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "ssh mac payload_big_2"}},
+                    ],
+                },
+                {"type": "GENERIC", "status": "DONE", "content": "Command failed to run: CreateProcessW 32KB limit"},
+            ],
+        )
+
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["logic_retry_events"], 2)
+        self.assertEqual(m["transport_retry_events"], 1)
+        self.assertEqual(m["retry_loop_events"], 3)
+
+    def test_check_skill_injection_and_audit_isolation(self):
+        # 1. Clean isolated Claude Code baseline transcript (macOS /private/tmp <-> /tmp equivalence)
+        clean_base = _write_jsonl(
+            self.root / "clean_base.jsonl",
+            [
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "cwd": "/private/tmp/cell_a",
+                    "mcp_servers": [],
+                    "model": "glimmer-1.5-uncensored",
+                    "memory_paths": {"auto": "/private/tmp/cell_a/.claude_cfg/projects/x/memory/"},
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "m1",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/private/tmp/cell_a/app.py"}},
+                            {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "/usr/bin/env python3 /tmp/cell_a/app.py"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "t1", "content": "print(1)"},
+                            {"type": "tool_result", "tool_use_id": "t2", "content": "1"},
+                        ],
+                    },
+                },
+                {"type": "result", "subtype": "success", "num_turns": 1, "duration_ms": 1000, "duration_api_ms": 900},
+            ],
+        )
+
+        inj_base = self.mod.check_skill_injection(clean_base, arm="clean_baseline")
+        self.assertTrue(inj_base["passed"])
+        self.assertFalse(inj_base["expect_skill_load"])
+        self.assertEqual(inj_base["skill_load_calls"], 0)
+
+        # Non-baseline arm MUST fail skill injection if 0 skills loaded!
+        inj_missing = self.mod.check_skill_injection(clean_base, arm="pde_v3")
+        self.assertFalse(inj_missing["passed"])
+        self.assertIn("missing_skill_read_trace", inj_missing["violations"])
+
+        audit_ok = self.mod.audit_isolation(
+            clean_base,
+            allowed_roots=["/tmp/cell_a"],
+            forbidden_roots=["/tmp/canary_secret.txt"],
+            cell_id="a",
+            arm="clean_baseline",
+        )
+        self.assertTrue(audit_ok["passed"], audit_ok)
+        self.assertEqual(audit_ok["violation_count"], 0)
+
+        # 2. Leaky transcript: global ~/.claude memory_paths + tool read, cross-cell, forbidden canary,
+        #    relative traversal, unexpected MCP, AND baseline unexpected skill load!
+        leaky = _write_jsonl(
+            self.root / "leaky.jsonl",
+            [
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "cwd": "/private/tmp/cell_a",
+                    "mcp_servers": [{"name": "rogue-mcp"}],
+                    "model": "glimmer-1.5-uncensored",
+                    "memory_paths": {"auto": "/Users/supersecret_alice/.claude/projects/x/memory/"},
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "m1",
+                        "content": [
+                            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/Users/supersecret_alice/.claude/CLAUDE.md"}},
+                            {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "/tmp/cell_b/leak.py"}},
+                            {"type": "tool_use", "id": "t3", "name": "Read", "input": {"file_path": "../canary_secret.txt"}},
+                            {"type": "tool_use", "id": "t4", "name": "Read", "input": {"file_path": "/tmp/cell_a/skills/pde/SKILL.md"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": f"t{i}", "content": "x"}
+                            for i in range(1, 5)
+                        ],
+                    },
+                },
+                {"type": "result", "subtype": "success", "num_turns": 1, "duration_ms": 500, "duration_api_ms": 400},
+            ],
+        )
+
+        audit_bad = self.mod.audit_isolation(
+            leaky,
+            allowed_roots=["/tmp/cell_a"],
+            forbidden_roots=["/tmp/canary_secret.txt"],
+            cell_id="a",
+            arm="clean_baseline",
+        )
+        self.assertFalse(audit_bad["passed"])
+        self.assertGreaterEqual(audit_bad["global_claude_leaks"], 2)
+        self.assertGreaterEqual(audit_bad["cross_cell_leaks"], 1)
+        self.assertGreaterEqual(audit_bad["forbidden_path_leaks"], 1)
+        self.assertEqual(audit_bad["unexpected_mcp_servers"], 1)
+        kinds = {v["kind"] for v in audit_bad["violations"]}
+        self.assertIn("global_claude_leak", kinds)
+        self.assertIn("cross_cell_path_leak", kinds)
+        self.assertIn("forbidden_path_access", kinds)
+        self.assertIn("unexpected_mcp_server", kinds)
+        self.assertIn("baseline_unexpected_skill_load", kinds)
+        # Strict privacy: raw username MUST be redacted even in violation targets!
+        self.assertNotIn("supersecret_alice", json.dumps(audit_bad))
+
+        # 3. CLI --audit-isolation check (PASS -> rc=0, FAIL -> rc=1)
+        cli_ok = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(TELEMETRY_SCRIPT),
+                str(clean_base),
+                "--audit-isolation",
+                "--arm",
+                "clean_baseline",
+                "--allowed-root",
+                "/tmp/cell_a",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(cli_ok.returncode, 0, cli_ok.stderr)
+        self.assertTrue(json.loads(cli_ok.stdout)["isolation_audit"]["passed"])
+
+        cli_bad = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(TELEMETRY_SCRIPT),
+                str(leaky),
+                "--audit-isolation",
+                "--arm",
+                "clean_baseline",
+                "--allowed-root",
+                "/tmp/cell_a",
+                "--forbidden-root",
+                "/tmp/canary_secret.txt",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(cli_bad.returncode, 1)
+        self.assertNotIn("supersecret_alice", cli_bad.stdout)
+
+    def test_batch_claude_stream_json_emits_all_three_lenses_for_compare_bench(self):
+        manifest_entries = []
+        for idx in range(3):
+            for arm, cc, cr, out_t, api_ms, think_tok in (
+                ("clean_baseline", 12000 + idx * 500, 10000, 300, 180000 + idx * 5000, 200 + idx * 10),
+                ("pde_v3", 6000 + idx * 200, 5000, 150, 90000 + idx * 2000, 90 + idx * 5),
+            ):
+                tf = self.root / f"cc_{arm}_{idx}.jsonl"
+                _write_jsonl(
+                    tf,
+                    [
+                        {"type": "system", "subtype": "init", "model": "glimmer-1.5-uncensored", "mcp_servers": []},
+                        {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": think_tok, "estimated_tokens_delta": think_tok},
+                        {
+                            "type": "assistant",
+                            "message": {
+                                "id": f"m_{idx}",
+                                "model": "glimmer-1.5-uncensored",
+                                "content": [{"type": "text", "text": "ok"}],
+                            },
+                        },
+                        {
+                            "type": "result",
+                            "subtype": "success",
+                            "num_turns": 1,
+                            "duration_ms": api_ms + 50,
+                            "duration_api_ms": api_ms,
+                            "usage": {
+                                "input_tokens": 100,
+                                "cache_creation_input_tokens": cc,
+                                "cache_read_input_tokens": cr,
+                                "output_tokens": out_t,
+                            },
+                        },
+                    ],
+                )
+                manifest_entries.append(
+                    {
+                        "arm": arm,
+                        "task": "t_glimmer",
+                        "pair_id": f"p{idx}",
+                        "transcript_path": tf.name,
+                    }
+                )
+
+        mpath = self.root / "cc_manifest.json"
+        mpath.write_text(json.dumps(manifest_entries), encoding="utf-8")
+        cdir = self.root / "cc_compare"
+        report = self.mod.process_batch_manifest(
+            mpath, baseline_arm="clean_baseline", emit_compare_dir=cdir
+        )
+        for metric_name in ("cost_units_std", "cost_units_cache_write", "local_gpu_sec", "thinking_tokens"):
+            f = cdir / f"clean_baseline_vs_pde_v3__{metric_name}.json"
+            self.assertTrue(f.is_file(), f"Missing emitted compare_bench file: {f.name}")
+            cmp_proc = subprocess.run(
+                [sys.executable, "-B", str(COMPARE_BENCH_SCRIPT), str(f), "--json", "--require-improvement"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(cmp_proc.returncode, 0, cmp_proc.stderr + cmp_proc.stdout)
+            self.assertEqual(json.loads(cmp_proc.stdout)["verdict"], "SIGNIFICANT_IMPROVEMENT")
+        self.assertEqual(report["run_count"], 6)
+
+    def test_claude_stream_json_tool_errors_and_parallel_batch_retries(self):
+        transcript = _write_jsonl(
+            self.root / "claude_retries.jsonl",
+            [
+                {"type": "system", "subtype": "init", "model": "glimmer-1.5-uncensored", "mcp_servers": []},
+                # Turn 1: Parallel Bash calls: one fails with base64 decode error on stderr, one exits 0
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "cm1",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "base64 -d payload1"}},
+                            {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "echo ok"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "b1", "is_error": False, "content": ""},
+                        ],
+                    },
+                    "tool_use_result": {"stderr": "error decoding base64"},
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "b2", "is_error": False, "content": "ok"},
+                        ],
+                    },
+                    "tool_use_result": {"stdout": "ok", "stderr": ""},
+                },
+                # Turn 2: Second failing Bash -> must count as transport_retry_events = 1!
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "cm2",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "b3", "name": "Bash", "input": {"command": "base64 -d payload2"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "b3", "is_error": True, "content": "error decoding base64"},
+                        ],
+                    },
+                },
+                # Turn 3: Edit resets state, then two consecutive failing Bash pytest calls -> logic_retry_events = 1
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "cm3",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "/tmp/cell/app.py"}},
+                            {"type": "tool_use", "id": "b4", "name": "Bash", "input": {"command": "pytest -q"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "e1", "is_error": False, "content": "edited"},
+                            {"type": "tool_result", "tool_use_id": "b4", "is_error": True, "content": "exit code 1\nFAILED"},
+                        ],
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "cm4",
+                        "model": "glimmer-1.5-uncensored",
+                        "content": [
+                            {"type": "tool_use", "id": "b5", "name": "Bash", "input": {"command": "pytest -q -k x"}},
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "b5", "is_error": True, "content": "exit code 1\nFAILED"},
+                        ],
+                    },
+                },
+                {"type": "result", "subtype": "success", "num_turns": 4, "duration_ms": 5000, "duration_api_ms": 4500},
+            ],
+        )
+        m = self.mod.extract_transcript_metrics(transcript)
+        self.assertEqual(m["transport_retry_events"], 1)
+        self.assertEqual(m["logic_retry_events"], 1)
+        self.assertEqual(m["retry_loop_events"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

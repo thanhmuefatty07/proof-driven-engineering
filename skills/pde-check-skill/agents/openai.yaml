@@ -1,0 +1,6 @@
+interface:
+  display_name: "PDE Check Skill"
+  short_description: "Static pre-install security scanner for untrusted agent skills"
+  default_prompt: "Use $pde-check-skill to audit an untrusted skill directory statically for hidden Unicode, inline execution, credential exfiltration, traversal writes, and prompt overrides before installation."
+policy:
+  allow_implicit_invocation: true

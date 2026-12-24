@@ -1,7 +1,7 @@
 {
   "name": "proof-driven-engineering",
-  "version": "2.0.0",
-  "description": "Fused Micro-Kernel engineering OS: silent mental compilation, 3-turn parallel execution, instant tactical pivot, 15 orthogonal specialist micro-kernels, and opt-in verification CLIs.",
+  "version": "3.0.0",
+  "description": "Multi-model engineering skill OS: 17 STE100 skills (8 auto-discoverable, 9 on-demand), 14 signal-sliced cold references, 6 zero-dep Python stdlib sidecars, and 5 lifecycle hooks.",
   "author": {
     "name": "thanhmuefatty07",
     "url": "https://github.com/thanhmuefatty07"
@@ -23,8 +23,8 @@
   "hooks": {},
   "interface": {
     "displayName": "Proof-Driven Engineering",
-    "shortDescription": "Fused Micro-Kernel OS and 15 engineering specialists",
-    "longDescription": "Use Proof-Driven Engineering (PDE 2.0) for silent mental compilation, fused 3-turn parallel recon/edit/verify, instant tactical pivots on failure, 15 compressed specialist micro-kernels loaded in parallel only when deep domain boundaries apply, and opt-in deterministic verification CLIs.",
+    "shortDescription": "17 STE100 engineering skills and 6 stdlib sidecars",
+    "longDescription": "Use Proof-Driven Engineering (PDE 3.0) for silent reasoning, surgical parallel edits, boundary and guard-disjunct verification, 8 auto-discoverable plus 9 on-demand specialist skills, 14 signal-sliced cold references, and 6 zero-dependency Python stdlib sidecars.",
     "developerName": "thanhmuefatty07",
     "category": "Developer Tools",
     "capabilities": [

@@ -1,0 +1,525 @@
+#!/bin/sh
+# Fail-open PostToolUse / PostToolUseFailure compactor & 2-strike drift pivot hook for PDE.
+# - Spills >4 KB stdout verbatim to ${TMPDIR:-/tmp}/pde-spill/ (0600, 24h cleanup) and emits <=1.5 KB summary.
+# - Tracks consecutive identical non-zero failures in ${TMPDIR:-/tmp}/pde-hook-state/ and nudges on Strike 2+.
+# Strictly fail-open (exit 0) on all errors, short outputs, or missing Python runtime.
+
+set -eu
+
+PY_BIN=""
+for cand in python3 python; do
+  if p=$(command -v "$cand" 2>/dev/null); then
+    case "$p" in
+      ""|*WindowsApps*|*windowsapps*) ;;
+      *) PY_BIN="$p"; break ;;
+    esac
+  fi
+done
+if [ -z "$PY_BIN" ]; then
+  for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+    if [ -x "$p" ]; then
+      PY_BIN="$p"
+      break
+    fi
+  done
+fi
+[ -n "$PY_BIN" ] || exit 0
+
+exec "$PY_BIN" -B -s -c '
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+
+SPILL_THRESHOLD_BYTES = 4096
+MAX_CONTEXT_BYTES = 1536
+TTL_SECONDS = 86400
+MAX_CLEANUP_SCAN = 200
+
+EXIT_CODE_RE = re.compile(r"(?:Exit code|exit status|exited with code)\s+(-?\d+)", re.IGNORECASE)
+SUMMARY_LINE_RES = (
+    re.compile(r"^Ran\s+\d+\s+tests?\b"),
+    re.compile(r"^FAILED\s*\("),
+    re.compile(r"^OK(?:\s*\(|$)"),
+    re.compile(r"^=+\s+.*\b(?:failed|passed|errors?|warnings?)\b.*=+$", re.IGNORECASE),
+    re.compile(r"^test result:\s+"),
+    re.compile(r"^error:\s+(?:could not compile|aborting due to)"),
+    re.compile(r"^(?:FAIL|PASS|ok)\s+\S+"),
+    re.compile(r"^(?:Tests:|Test Suites:|# tests|# pass|# fail)"),
+)
+FAIL_ANCHOR_RES = (
+    re.compile(r"^Traceback \(most recent call last\):"),
+    re.compile(r"^(?:ERROR|FAIL):\s+\S+"),
+    re.compile(r"^_{5,}\s+\S+.*\s+_{5,}$"),
+    re.compile(r"^thread \x27.*\x27 panicked at "),
+    re.compile(r"^error(?:\[E\d+\])?:\s+"),
+    re.compile(r"^--- FAIL:\s+"),
+    re.compile(r"\bAssertionError\b"),
+    re.compile(r"^FAILED\s+\S+"),
+)
+
+
+def get_tmp_base():
+    base = os.environ.get("TMPDIR") or tempfile.gettempdir() or "/tmp"
+    return base
+
+
+def ensure_private_dir(path):
+    if os.path.islink(path):
+        return False
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(path, 0o700)
+            except OSError:
+                pass
+        return os.path.isdir(path) and not os.path.islink(path)
+    except OSError:
+        return False
+
+
+def cleanup_old_files(directory, now):
+    try:
+        count = 0
+        with os.scandir(directory) as it:
+            for entry in it:
+                count += 1
+                if count > MAX_CLEANUP_SCAN:
+                    break
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    if now - st.st_mtime > TTL_SECONDS:
+                        os.unlink(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+
+def write_spill_file(stdout_bytes, now):
+    spill_dir = os.path.join(get_tmp_base(), "pde-spill")
+    if not ensure_private_dir(spill_dir):
+        return None
+    cleanup_old_files(spill_dir, now)
+    digest = hashlib.sha256(stdout_bytes).hexdigest()[:12]
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(5):
+        nonce = secrets.token_hex(4)
+        spill_path = os.path.join(spill_dir, "pde-" + digest + "-" + nonce + ".log")
+        try:
+            fd = os.open(spill_path, flags, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(stdout_bytes)
+            if os.name == "posix":
+                try:
+                    os.chmod(spill_path, 0o600)
+                except OSError:
+                    pass
+            return spill_path
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+    return None
+
+
+def truncate_utf8_bytes(text, max_bytes):
+    if max_bytes <= 0:
+        return ""
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    cut = raw[:max_bytes]
+    return cut.decode("utf-8", errors="ignore")
+
+
+def extract_summary(lines):
+    tail = lines[-40:] if len(lines) > 40 else lines
+    matched = []
+    for line in tail:
+        s = line.strip()
+        if not s:
+            continue
+        if any(rx.search(s) for rx in SUMMARY_LINE_RES):
+            matched.append(s)
+    if matched:
+        joined = " | ".join(matched[-2:])
+        return truncate_utf8_bytes(joined, 180)
+    for line in reversed(tail):
+        s = line.strip()
+        if s:
+            return truncate_utf8_bytes(s, 180)
+    return ""
+
+
+def extract_first_failure(lines):
+    total = len(lines)
+    for idx, line in enumerate(lines):
+        if any(rx.search(line) for rx in FAIL_ANCHOR_RES):
+            start = idx
+            if idx > 0 and re.match(r"^={5,}\s*$", lines[idx - 1]):
+                start = idx - 1
+            end = min(total - 1, start + 19)
+            # For Python tracebacks, stop cleanly right after the exception line if shorter
+            if "Traceback (most recent call last):" in line:
+                saw_frame = False
+                for j in range(idx + 1, min(total, idx + 25)):
+                    cur = lines[j]
+                    if cur.startswith(("  ", "\t")):
+                        saw_frame = True
+                        end = j
+                        continue
+                    if not cur.strip():
+                        if saw_frame:
+                            break
+                        continue
+                    end = j
+                    if saw_frame:
+                        # Include one extra detail line if chained/indented
+                        if j + 1 < total and lines[j + 1].startswith(("  ", "\t", "E ")):
+                            end = j + 1
+                        break
+            else:
+                saw_header_sep = False
+                saw_body_after_sep = False
+                for j in range(start + 1, min(total, start + 22)):
+                    cur = lines[j]
+                    if re.match(r"^={5,}\s*", cur) and j > start + 1:
+                        end = j - 1
+                        break
+                    if re.match(r"^-{5,}\s*$", cur):
+                        if not saw_header_sep and j <= idx + 2:
+                            saw_header_sep = True
+                            end = j
+                            continue
+                        if saw_body_after_sep or j > idx + 2:
+                            end = j - 1
+                            break
+                    if saw_header_sep and cur.strip():
+                        saw_body_after_sep = True
+                    end = j
+            while end > start and not lines[end].strip():
+                end -= 1
+            block = "\n".join(lines[start:end + 1]).rstrip("\n")
+            return start + 1, end + 1, block
+    return None, None, ""
+
+
+def format_omitted_ranges(total_lines, kept_ranges):
+    # Merge sorted 1-indexed inclusive kept ranges
+    merged = []
+    for a, b in sorted(kept_ranges):
+        a = max(1, a)
+        b = min(total_lines, b)
+        if a > b:
+            continue
+        if merged and a <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    omitted = []
+    cur = 1
+    omitted_count = 0
+    for a, b in merged:
+        if cur < a:
+            omitted.append((cur, a - 1))
+            omitted_count += a - cur
+        cur = b + 1
+    if cur <= total_lines:
+        omitted.append((cur, total_lines))
+        omitted_count += total_lines - cur + 1
+    if not omitted:
+        return 0, "none"
+    parts = ["L" + str(a) if a == b else "L" + str(a) + "-L" + str(b) for a, b in omitted[:3]]
+    if len(omitted) > 3:
+        parts.append("...")
+    return omitted_count, ",".join(parts)
+
+
+def build_compact_message(stdout_text, stdout_bytes, exit_code, spill_path, budget_bytes):
+    lines = stdout_text.splitlines()
+    total_lines = len(lines)
+    summary = extract_summary(lines)
+    f_start, f_end, f_block = extract_first_failure(lines)
+
+    kept_ranges = []
+    if f_start is not None:
+        kept_ranges.append((f_start, f_end))
+        body_label = "First failure (L" + str(f_start) + "-L" + str(f_end) + "):"
+        body_text = f_block
+    elif total_lines > 6:
+        kept_ranges.append((1, 3))
+        kept_ranges.append((total_lines - 2, total_lines))
+        body_label = "Head/Tail:"
+        body_text = "\n".join(lines[:3] + ["..."] + lines[-3:])
+    else:
+        kept_ranges.append((1, max(1, total_lines)))
+        body_label = "Excerpt:"
+        body_text = stdout_text
+
+    omitted_count, omitted_range = format_omitted_ranges(total_lines, kept_ranges)
+    header = (
+        "[PDE spill] exit=" + str(exit_code)
+        + " bytes=" + str(len(stdout_bytes))
+        + " lines=" + str(total_lines)
+        + " omitted=" + str(omitted_count) + " (" + omitted_range + ")"
+        + " full=" + spill_path
+    )
+    prefix_parts = [header]
+    if summary:
+        prefix_parts.append("Summary: " + summary)
+    prefix = "\n".join(prefix_parts)
+    prefix_bytes = len(prefix.encode("utf-8", errors="replace"))
+    if prefix_bytes >= budget_bytes:
+        return truncate_utf8_bytes(prefix, budget_bytes)
+
+    rem = budget_bytes - prefix_bytes - len(("\n" + body_label + "\n").encode("utf-8"))
+    if rem <= 32 or not body_text:
+        return prefix
+
+    body_raw = body_text.encode("utf-8", errors="replace")
+    if len(body_raw) > rem:
+        suffix = "\n...[truncated; see spill]"
+        avail = max(0, rem - len(suffix.encode("utf-8")))
+        body_text = truncate_utf8_bytes(body_text, avail).rstrip() + suffix
+    return prefix + "\n" + body_label + "\n" + body_text
+
+
+def update_drift_state(session_id, command, exit_code, stderr_text, is_interrupt, now):
+    if is_interrupt or not command.strip():
+        return None
+    state_dir = os.path.join(get_tmp_base(), "pde-hook-state")
+    if not ensure_private_dir(state_dir):
+        return None
+    cleanup_old_files(state_dir, now)
+    sess_hash = hashlib.sha256(session_id.encode("utf-8", errors="replace")).hexdigest()[:16]
+    state_path = os.path.join(state_dir, sess_hash + ".json")
+
+    prev = {}
+    if not os.path.islink(state_path) and os.path.isfile(state_path):
+        try:
+            with open(state_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    prev = loaded
+        except Exception:
+            prev = {}
+
+    if exit_code == 0:
+        new_state = {"streak": 0, "ts": int(now)}
+        nudge = None
+    else:
+        norm_cmd = " ".join(command.strip().split())
+        cmd_hash = hashlib.sha256(norm_cmd.encode("utf-8", errors="replace")).hexdigest()[:16]
+        norm_err = stderr_text.replace("\r\n", "\n").strip()
+        err_hash = hashlib.sha256(norm_err.encode("utf-8", errors="replace")).hexdigest()[:16]
+        if (
+            prev.get("cmd_hash") == cmd_hash
+            and prev.get("exit_code") == exit_code
+            and prev.get("stderr_hash") == err_hash
+        ):
+            streak = int(prev.get("streak", 1)) + 1
+        else:
+            streak = 1
+        new_state = {
+            "cmd_hash": cmd_hash,
+            "exit_code": exit_code,
+            "stderr_hash": err_hash,
+            "streak": streak,
+            "ts": int(now),
+        }
+        if streak >= 2:
+            nudge = (
+                "Repeated identical failure (" + str(streak) + "x): "
+                "classify root cause and change approach instead of retrying the same command."
+            )
+        else:
+            nudge = None
+
+    # Atomic state write with 0600 perms
+    try:
+        tmp_path = os.path.join(state_dir, sess_hash + "." + secrets.token_hex(4) + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp_path, flags, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(json.dumps(new_state, separators=(",", ":")).encode("utf-8"))
+        if os.name == "posix":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp_path, state_path)
+    except OSError:
+        pass
+    return nudge
+
+
+def extract_fields(data):
+    hook_event = data.get("hook_event_name")
+    if not isinstance(hook_event, str) or not hook_event:
+        hook_event = ""
+
+    command = ""
+    tool_input = data.get("tool_input")
+    if isinstance(tool_input, dict):
+        c = tool_input.get("command") or tool_input.get("cmd")
+        if isinstance(c, str):
+            command = c
+    if not command and isinstance(data.get("command"), str):
+        command = data["command"]
+
+    tr = data.get("tool_response")
+    fd = data.get("failure_details")
+    is_interrupt = bool(data.get("is_interrupt")) or (isinstance(tr, dict) and bool(tr.get("interrupted")))
+
+    stdout = ""
+    stderr = ""
+    if isinstance(tr, dict):
+        if isinstance(tr.get("stdout"), str):
+            stdout = tr["stdout"]
+        elif isinstance(tr.get("output"), str):
+            stdout = tr["output"]
+        if isinstance(tr.get("stderr"), str):
+            stderr = tr["stderr"]
+        elif isinstance(tr.get("error"), str):
+            stderr = tr["error"]
+    elif isinstance(tr, str):
+        stdout = tr
+
+    if not stdout and isinstance(fd, dict) and isinstance(fd.get("stdout"), str):
+        stdout = fd["stdout"]
+    if not stdout and isinstance(data.get("stdout"), str):
+        stdout = data["stdout"]
+    if not stdout and isinstance(data.get("output"), str):
+        stdout = data["output"]
+
+    if not stderr and isinstance(fd, dict) and isinstance(fd.get("stderr"), str):
+        stderr = fd["stderr"]
+    if not stderr and isinstance(data.get("stderr"), str):
+        stderr = data["stderr"]
+    if not stderr and isinstance(data.get("error"), str):
+        stderr = data["error"]
+
+    exit_code = None
+    candidates = []
+    if isinstance(tr, dict):
+        candidates.extend([tr.get("exit_code"), tr.get("exitCode"), tr.get("returncode"), tr.get("code")])
+    if isinstance(fd, dict):
+        candidates.extend([fd.get("exit_code"), fd.get("exitCode")])
+    candidates.extend([data.get("exit_code"), data.get("exitCode"), data.get("returncode")])
+    for val in candidates:
+        if isinstance(val, int) and not isinstance(val, bool):
+            exit_code = val
+            break
+
+    if exit_code is None:
+        is_err = (
+            hook_event == "PostToolUseFailure"
+            or (isinstance(tr, dict) and bool(tr.get("is_error")))
+            or bool(data.get("error"))
+        )
+        if is_err:
+            for src in (stderr, data.get("error") if isinstance(data.get("error"), str) else "", stdout):
+                m = EXIT_CODE_RE.search(src)
+                if m:
+                    try:
+                        exit_code = int(m.group(1))
+                        break
+                    except ValueError:
+                        pass
+            if exit_code is None:
+                exit_code = 1
+        else:
+            exit_code = 0
+
+    session_id = ""
+    for key in ("session_id", "conversation_id", "hook_session_id"):
+        v = data.get(key)
+        if isinstance(v, str) and v.strip():
+            session_id = v.strip()
+            break
+    if not session_id:
+        session_id = (
+            os.environ.get("CLAUDE_SESSION_ID")
+            or os.environ.get("PDE_SESSION_ID")
+            or (data.get("cwd") if isinstance(data.get("cwd"), str) else "")
+            or os.getcwd()
+        )
+    return hook_event, command, stdout, stderr, exit_code, is_interrupt, session_id
+
+
+def emit_context(context_text, hook_event):
+    if os.environ.get("CURSOR_PLUGIN_ROOT"):
+        payload = {"additional_context": context_text}
+    elif (
+        (os.environ.get("CLAUDE_PLUGIN_ROOT") and not os.environ.get("COPILOT_CLI"))
+        or (hook_event in ("PostToolUse", "PostToolUseFailure") and not os.environ.get("COPILOT_CLI"))
+    ):
+        event_name = hook_event if hook_event in ("PostToolUse", "PostToolUseFailure") else "PostToolUse"
+        payload = {
+            "hookSpecificOutput": {
+                "hookEventName": event_name,
+                "additionalContext": context_text,
+            }
+        }
+    else:
+        payload = {"additionalContext": context_text}
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def main():
+    raw = sys.stdin.read()
+    if not raw or not raw.strip():
+        return 0
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+
+    now = time.time()
+    hook_event, command, stdout, stderr, exit_code, is_interrupt, session_id = extract_fields(data)
+    nudge = update_drift_state(session_id, command, exit_code, stderr, is_interrupt, now)
+
+    compact = None
+    stdout_bytes = stdout.encode("utf-8", errors="replace")
+    stderr_bytes = stderr.encode("utf-8", errors="replace")
+    spill_target = None
+    spill_bytes = b""
+    if len(stdout_bytes) > SPILL_THRESHOLD_BYTES and len(stdout_bytes) >= len(stderr_bytes):
+        spill_target = stdout
+        spill_bytes = stdout_bytes
+    elif len(stderr_bytes) > SPILL_THRESHOLD_BYTES:
+        spill_target = stderr
+        spill_bytes = stderr_bytes
+    if spill_target is not None:
+        spill_path = write_spill_file(spill_bytes, now)
+        if spill_path:
+            nudge_overhead = (len(nudge.encode("utf-8")) + 1) if nudge else 0
+            budget = max(256, MAX_CONTEXT_BYTES - nudge_overhead)
+            compact = build_compact_message(spill_target, spill_bytes, exit_code, spill_path, budget)
+
+    parts = [p for p in (nudge, compact) if p]
+    if not parts:
+        return 0
+    combined = "\n".join(parts)
+    if len(combined.encode("utf-8", errors="replace")) > MAX_CONTEXT_BYTES:
+        combined = truncate_utf8_bytes(combined, MAX_CONTEXT_BYTES)
+    emit_context(combined, hook_event)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)
+'

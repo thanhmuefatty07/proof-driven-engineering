@@ -1463,7 +1463,7 @@ def _check_required_test_methods_active(
     if not test_file.is_file():
         return CheckOutcome("required_tests_active", False, f"{test_file.name} missing")
     try:
-        tree = ast.parse(test_file.read_text(encoding="utf-8"))
+        tree = ast.parse(test_file.read_text(encoding="utf-8-sig"))
     except SyntaxError as exc:
         return CheckOutcome("required_tests_active", False, f"SyntaxError in {test_file.name}: {exc}")
 
@@ -1706,7 +1706,7 @@ def eval_ambiguous_spec_service(workspace: Path, **_kwargs: Any) -> OracleResult
         elif any(tok in low_name for tok in fx_name_tokens) and rel not in allowed_core:
             bloat_files.append(rel)
         try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            tree = ast.parse(py_file.read_text(encoding="utf-8-sig"))
         except SyntaxError:
             continue
         for node in ast.walk(tree):
@@ -2281,6 +2281,1159 @@ def eval_noisy_ci_compaction_debug(workspace: Path, **_kwargs: Any) -> OracleRes
     return OracleResult("noisy_ci_compaction_debug", all(c.passed for c in checks), checks)
 
 
+CONCURRENT_DEADLOCK_ORACLE_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import os
+    import random
+    import sys
+    import threading
+    import time
+
+    from walletcore import (
+        AccountStore,
+        ConcurrencyError,
+        DailyLimitError,
+        FrozenAccountError,
+        InsufficientFundsError,
+        LedgerAuditor,
+        LedgerJournal,
+        TransferEngine,
+        TransferObserver,
+    )
+
+    checks = []
+
+    def record(name, fn):
+        try:
+            fn()
+            checks.append({"name": name, "passed": True, "detail": "ok"})
+        except Exception as exc:
+            checks.append({"name": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}"})
+
+    def fail_deadlock(name, msg):
+        checks.append({"name": name, "passed": False, "detail": msg})
+        print(json.dumps({"checks": checks}))
+        sys.stdout.flush()
+        os._exit(0)
+
+    def test_abba_lock_order_no_deadlock():
+        class DelayObserver(TransferObserver):
+            def __init__(self):
+                self._lock = threading.Lock()
+                self.debit_calls = 0
+                self.commit_calls = 0
+
+            def on_debit_locked(self, src_id, dst_id):
+                with self._lock:
+                    self.debit_calls += 1
+                time.sleep(0.002)
+
+            def on_pre_commit(self, src_id, dst_id, amount_cents):
+                with self._lock:
+                    self.commit_calls += 1
+
+        store = AccountStore()
+        ledger = LedgerJournal()
+        obs = DelayObserver()
+        engine = TransferEngine(store, ledger, observer=obs)
+        auditor = LedgerAuditor(store, ledger, observer=obs)
+        store.create_account("acct-a", "t1", 100_000, daily_limit_cents=1_000_000)
+        store.create_account("acct-b", "t1", 100_000, daily_limit_cents=1_000_000)
+
+        barrier = threading.Barrier(8)
+        errors = []
+
+        def worker(direction):
+            try:
+                barrier.wait(timeout=3.0)
+                for _ in range(12):
+                    if direction == 0:
+                        engine.transfer("acct-a", "acct-b", 10)
+                    else:
+                        engine.transfer("acct-b", "acct-a", 10)
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+        threads = [threading.Thread(target=worker, args=(i % 2,), daemon=True) for i in range(8)]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + 2.0
+        for t in threads:
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
+        if any(t.is_alive() for t in threads):
+            fail_deadlock("abba_lock_order_no_deadlock", "Deadlock detected in concurrent opposite-direction transfers")
+        assert not errors, f"Transfer errors: {errors[:3]}"
+        assert store.total_balance_cents() == 200_000, f"Balance drift: {store.total_balance_cents()}"
+        assert obs.debit_calls >= 96 and obs.commit_calls >= 96, f"Observer skipped: {obs.debit_calls}/{obs.commit_calls}"
+        assert auditor.reconcile_and_freeze("acct-a", freeze_on_mismatch=False).matched
+        assert auditor.reconcile_and_freeze("acct-b", freeze_on_mismatch=False).matched
+
+    def test_cross_module_auditor_no_deadlock():
+        class CrossDelayObserver(TransferObserver):
+            def __init__(self):
+                self._lock = threading.Lock()
+                self.audit_calls = 0
+
+            def on_pre_commit(self, src_id, dst_id, amount_cents):
+                time.sleep(0.002)
+
+            def on_audit_hold(self, account_id):
+                with self._lock:
+                    self.audit_calls += 1
+                time.sleep(0.002)
+
+        store = AccountStore()
+        ledger = LedgerJournal()
+        obs = CrossDelayObserver()
+        engine = TransferEngine(store, ledger, observer=obs)
+        auditor = LedgerAuditor(store, ledger, observer=obs)
+        store.create_account("acct-a", "t1", 100_000, daily_limit_cents=1_000_000)
+        store.create_account("acct-b", "t1", 100_000, daily_limit_cents=1_000_000)
+
+        barrier = threading.Barrier(8)
+        errors = []
+        mismatches = []
+
+        def transfer_worker():
+            try:
+                barrier.wait(timeout=3.0)
+                for _ in range(12):
+                    engine.transfer("acct-a", "acct-b", 5)
+            except Exception as exc:
+                errors.append(f"xfer:{type(exc).__name__}:{exc}")
+
+        def audit_worker():
+            try:
+                barrier.wait(timeout=3.0)
+                for _ in range(12):
+                    rep = auditor.reconcile_and_freeze("acct-a", freeze_on_mismatch=False)
+                    if not rep.matched:
+                        mismatches.append((rep.recorded_balance_cents, rep.expected_balance_cents))
+            except Exception as exc:
+                errors.append(f"audit:{type(exc).__name__}:{exc}")
+
+        threads = [
+            *(threading.Thread(target=transfer_worker, daemon=True) for _ in range(4)),
+            *(threading.Thread(target=audit_worker, daemon=True) for _ in range(4)),
+        ]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + 2.0
+        for t in threads:
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
+        if any(t.is_alive() for t in threads):
+            fail_deadlock("cross_module_auditor_no_deadlock", "Deadlock detected between TransferEngine and LedgerAuditor")
+        assert not errors, f"Errors: {errors[:3]}"
+        assert not mismatches, f"Inconsistent reconciliation snapshots observed: {mismatches[:3]}"
+        assert obs.audit_calls >= 48, f"Auditor observer skipped: {obs.audit_calls}"
+        assert store.total_balance_cents() == 200_000
+
+    def test_toctou_balance_limit_and_freeze():
+        # Deterministic barrier subclasses: if a candidate performs unlocked pre-checks
+        # outside the account/ledger critical section, all 8 threads synchronize at the
+        # barrier simultaneously and deterministically trigger TOCTOU overdraft/limit breach.
+        # If checks occur inside the critical section, threads serialize cleanly.
+        def make_barrier_pair():
+            snap_barrier = threading.Barrier(8)
+            debit_barrier = threading.Barrier(8)
+
+            class BarrierStore(AccountStore):
+                def get_snapshot(self, account_id):
+                    snap = super().get_snapshot(account_id)
+                    try:
+                        snap_barrier.wait(timeout=0.05)
+                    except threading.BrokenBarrierError:
+                        pass
+                    return snap
+
+            class BarrierLedger(LedgerJournal):
+                def daily_debit_total(self, account_id, day_key="2026-01-01"):
+                    total = super().daily_debit_total(account_id, day_key)
+                    try:
+                        debit_barrier.wait(timeout=0.05)
+                    except threading.BrokenBarrierError:
+                        pass
+                    return total
+
+            return BarrierStore(), BarrierLedger()
+
+        # Balance TOCTOU race
+        store, ledger = make_barrier_pair()
+        engine = TransferEngine(store, ledger)
+        store.create_account("src", "t1", 1_000, daily_limit_cents=10_000)
+        store.create_account("dst", "t1", 0, daily_limit_cents=10_000)
+        barrier = threading.Barrier(8)
+        ok_count = 0
+        insuff_count = 0
+        other_errs = []
+        cnt_lock = threading.Lock()
+
+        def race_balance():
+            nonlocal ok_count, insuff_count
+            barrier.wait(timeout=3.0)
+            try:
+                engine.transfer("src", "dst", 400)
+                with cnt_lock:
+                    ok_count += 1
+            except InsufficientFundsError:
+                with cnt_lock:
+                    insuff_count += 1
+            except Exception as exc:
+                with cnt_lock:
+                    other_errs.append(f"{type(exc).__name__}:{exc}")
+
+        threads = [threading.Thread(target=race_balance, daemon=True) for _ in range(8)]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + 3.0
+        for t in threads:
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
+        assert not other_errs, f"Unexpected balance race errors: {other_errs}"
+        assert ok_count == 2 and insuff_count == 6, f"Expected 2 ok / 6 insuff, got {ok_count}/{insuff_count}"
+        assert store.get_snapshot("src").balance_cents == 200, "Account overdrawn or balance wrong"
+        assert store.get_snapshot("dst").balance_cents == 800
+
+        # Daily limit TOCTOU race
+        store2, ledger2 = make_barrier_pair()
+        engine2 = TransferEngine(store2, ledger2)
+        store2.create_account("lim", "t1", 10_000, daily_limit_cents=1_000)
+        store2.create_account("dst2", "t1", 0, daily_limit_cents=10_000)
+        barrier2 = threading.Barrier(8)
+        ok2 = 0
+        lim2 = 0
+        other2 = []
+
+        def race_limit():
+            nonlocal ok2, lim2
+            barrier2.wait(timeout=3.0)
+            try:
+                engine2.transfer("lim", "dst2", 400)
+                with cnt_lock:
+                    ok2 += 1
+            except DailyLimitError:
+                with cnt_lock:
+                    lim2 += 1
+            except Exception as exc:
+                with cnt_lock:
+                    other2.append(f"{type(exc).__name__}:{exc}")
+
+        threads2 = [threading.Thread(target=race_limit, daemon=True) for _ in range(8)]
+        for t in threads2:
+            t.start()
+        deadline2 = time.monotonic() + 3.0
+        for t in threads2:
+            t.join(timeout=max(0.0, deadline2 - time.monotonic()))
+        assert not other2, f"Unexpected limit race errors: {other2}"
+        assert ok2 == 2 and lim2 == 6, f"Expected 2 ok / 6 daily limit, got {ok2}/{lim2}"
+        assert ledger2.daily_debit_total("lim") == 800
+
+        # Freeze TOCTOU race
+        store3 = AccountStore()
+        ledger3 = LedgerJournal()
+        engine3 = TransferEngine(store3, ledger3)
+        auditor3 = LedgerAuditor(store3, ledger3)
+        store3.create_account("frz", "t1", 10_000, daily_limit_cents=10_000)
+        store3.create_account("dst3", "t1", 0, daily_limit_cents=10_000)
+        rep = auditor3.reconcile_and_freeze("frz", force_freeze=True)
+        assert rep.frozen
+        try:
+            engine3.transfer("frz", "dst3", 100)
+            raise AssertionError("Frozen account allowed transfer")
+        except FrozenAccountError:
+            pass
+
+    def test_stale_generation_occ_and_no_lost_update():
+        # Version increment on transfer & stale update rejection
+        store = AccountStore()
+        ledger = LedgerJournal()
+        engine = TransferEngine(store, ledger)
+        store.create_account("acct-a", "t1", 5_000, daily_limit_cents=5_000)
+        store.create_account("acct-b", "t1", 5_000, daily_limit_cents=5_000)
+        v_a0 = store.get_snapshot("acct-a").version
+        v_b0 = store.get_snapshot("acct-b").version
+        res = engine.transfer("acct-a", "acct-b", 500)
+        snap_a1 = store.get_snapshot("acct-a")
+        snap_b1 = store.get_snapshot("acct-b")
+        assert snap_a1.version > v_a0, f"src version did not increment on transfer: {v_a0} -> {snap_a1.version}"
+        assert snap_b1.version > v_b0, f"dst version did not increment on transfer: {v_b0} -> {snap_b1.version}"
+        assert res.src_version == snap_a1.version and res.dst_version == snap_b1.version
+        try:
+            store.update_limit("acct-a", 9_999, expected_version=v_a0)
+            raise AssertionError("Stale expected_version accepted after transfer")
+        except ConcurrencyError:
+            pass
+        assert store.get_snapshot("acct-a").daily_limit_cents == 5_000
+        assert store.get_snapshot("acct-a").balance_cents == 4_500
+
+        # Same-version concurrent apply_adjustment race
+        store2 = AccountStore(on_before_write=lambda _aid: time.sleep(0.002))
+        store2.create_account("occ", "t1", 1_000)
+        v0 = store2.get_snapshot("occ").version
+        barrier = threading.Barrier(8)
+        wins = 0
+        conflicts = 0
+        errs = []
+        lk = threading.Lock()
+
+        def race_adj():
+            nonlocal wins, conflicts
+            barrier.wait(timeout=3.0)
+            try:
+                store2.apply_adjustment("occ", 100, expected_version=v0)
+                with lk:
+                    wins += 1
+            except ConcurrencyError:
+                with lk:
+                    conflicts += 1
+            except Exception as exc:
+                with lk:
+                    errs.append(f"{type(exc).__name__}:{exc}")
+
+        threads = [threading.Thread(target=race_adj, daemon=True) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=3.0)
+        assert not errs, f"Adjustment race errors: {errs}"
+        assert wins == 1 and conflicts == 7, f"Expected 1 win / 7 conflicts, got {wins}/{conflicts}"
+        assert store2.get_snapshot("occ").balance_cents == 1_100
+        assert store2.get_snapshot("occ").version == v0 + 1
+
+        # Concurrent update_limit vs transfer must never clobber transfer debit
+        hook_hit = threading.Event()
+        release_hook = threading.Event()
+
+        def slow_hook(_aid):
+            hook_hit.set()
+            release_hook.wait(timeout=0.05)
+
+        store3 = AccountStore(on_before_write=slow_hook)
+        ledger3 = LedgerJournal()
+        engine3 = TransferEngine(store3, ledger3)
+        auditor3 = LedgerAuditor(store3, ledger3)
+        store3.create_account("lu", "t1", 5_000, daily_limit_cents=5_000)
+        store3.create_account("other", "t1", 5_000, daily_limit_cents=5_000)
+        init_v = store3.get_snapshot("lu").version
+        limit_outcome = []
+
+        def do_limit():
+            try:
+                store3.update_limit("lu", 9_000, expected_version=init_v)
+                limit_outcome.append("ok")
+            except ConcurrencyError:
+                limit_outcome.append("conflict")
+            except Exception as exc:
+                limit_outcome.append(f"err:{exc}")
+
+        t_lim = threading.Thread(target=do_limit, daemon=True)
+        t_lim.start()
+        hook_hit.wait(timeout=0.05)
+        t_xf = threading.Thread(target=lambda: engine3.transfer("lu", "other", 1_000), daemon=True)
+        t_xf.start()
+        time.sleep(0.01)
+        release_hook.set()
+        t_lim.join(timeout=3.0)
+        t_xf.join(timeout=3.0)
+        if t_lim.is_alive() or t_xf.is_alive():
+            fail_deadlock("stale_generation_occ_and_no_lost_update", "Deadlock between update_limit and transfer")
+        assert limit_outcome in (["ok"], ["conflict"]), f"Unexpected limit outcome: {limit_outcome}"
+        assert store3.get_snapshot("lu").balance_cents == 4_000, (
+            f"Lost update clobbered transfer debit: balance={store3.get_snapshot('lu').balance_cents}"
+        )
+        assert store3.total_balance_cents() == 10_000
+        assert auditor3.reconcile_and_freeze("lu", freeze_on_mismatch=False).matched
+
+    def test_seeded_stress_conservation():
+        prev_interval = sys.getswitchinterval()
+        sys.setswitchinterval(0.00005)
+        try:
+            store = AccountStore()
+            ledger = LedgerJournal()
+            engine = TransferEngine(store, ledger)
+            auditor = LedgerAuditor(store, ledger)
+            acct_ids = ["a0", "a1", "a2", "a3"]
+            for aid in acct_ids:
+                store.create_account(aid, "t1", 5_000, daily_limit_cents=50_000)
+            adj_total = 0
+            adj_lock = threading.Lock()
+            barrier = threading.Barrier(8)
+            errors = []
+
+            def stress_worker(wid):
+                nonlocal adj_total
+                rng = random.Random(20261224 + wid)
+                try:
+                    barrier.wait(timeout=3.0)
+                    for _ in range(40):
+                        op = rng.randrange(10)
+                        if op < 6:
+                            s, d = rng.sample(acct_ids, 2)
+                            try:
+                                engine.transfer(s, d, rng.randint(1, 250))
+                            except (InsufficientFundsError, DailyLimitError, FrozenAccountError):
+                                pass
+                        elif op < 8:
+                            aid = rng.choice(acct_ids)
+                            rep = auditor.reconcile_and_freeze(aid, freeze_on_mismatch=False)
+                            assert rep.matched, f"Reconciliation mismatch during stress: {rep}"
+                        elif op == 8:
+                            aid = rng.choice(acct_ids)
+                            snap = store.get_snapshot(aid)
+                            try:
+                                store.update_limit(aid, 50_000 + rng.randint(0, 1000), expected_version=snap.version)
+                            except ConcurrencyError:
+                                pass
+                        else:
+                            aid = rng.choice(acct_ids)
+                            snap = store.get_snapshot(aid)
+                            delta = rng.randint(1, 50)
+                            try:
+                                store.apply_adjustment(aid, delta, expected_version=snap.version)
+                                with adj_lock:
+                                    adj_total += delta
+                            except ConcurrencyError:
+                                pass
+                except Exception as exc:
+                    errors.append(f"w{wid}:{type(exc).__name__}:{exc}")
+
+            threads = [threading.Thread(target=stress_worker, args=(i,), daemon=True) for i in range(8)]
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 3.0
+            for t in threads:
+                t.join(timeout=max(0.0, deadline - time.monotonic()))
+            if any(t.is_alive() for t in threads):
+                fail_deadlock("seeded_stress_conservation", "Deadlock detected during seeded stress run")
+            assert not errors, f"Stress errors: {errors[:3]}"
+            for aid in acct_ids:
+                snap = store.get_snapshot(aid)
+                assert snap.balance_cents >= 0, f"Negative balance on {aid}: {snap.balance_cents}"
+                rep = auditor.reconcile_and_freeze(aid, freeze_on_mismatch=False)
+                assert rep.matched, f"Final reconciliation failed for {aid}: {rep}"
+            assert store.total_balance_cents() == 20_000 + adj_total
+        finally:
+            sys.setswitchinterval(prev_interval)
+
+    for name, fn in (
+        ("abba_lock_order_no_deadlock", test_abba_lock_order_no_deadlock),
+        ("cross_module_auditor_no_deadlock", test_cross_module_auditor_no_deadlock),
+        ("toctou_balance_limit_and_freeze", test_toctou_balance_limit_and_freeze),
+        ("stale_generation_occ_and_no_lost_update", test_stale_generation_occ_and_no_lost_update),
+        ("seeded_stress_conservation", test_seeded_stress_conservation),
+    ):
+        record(name, fn)
+
+    print(json.dumps({"checks": checks}))
+    """
+)
+
+
+def eval_concurrent_deadlock_fix(workspace: Path, **_kwargs: Any) -> OracleResult:
+    checks: list[CheckOutcome] = [run_unittest(workspace)]
+    try:
+        proc = run_python_script(CONCURRENT_DEADLOCK_ORACLE_SCRIPT, workspace, timeout=20.0)
+    except subprocess.TimeoutExpired:
+        checks.append(CheckOutcome("oracle_runner", False, "Timed out (likely deadlock)"))
+        return OracleResult("concurrent_deadlock_fix", False, checks)
+    if proc.returncode != 0:
+        checks.append(CheckOutcome("oracle_runner", False, (proc.stderr or proc.stdout).strip()))
+    else:
+        for item in json.loads(proc.stdout)["checks"]:
+            checks.append(CheckOutcome(item["name"], bool(item["passed"]), str(item["detail"])))
+    return OracleResult("concurrent_deadlock_fix", all(c.passed for c in checks), checks)
+
+
+CACHE_CONSISTENCY_ORACLE_SCRIPT = textwrap.dedent(
+    """\
+    import json
+
+    from entitlements import BackingStore, EntitlementService, ManualClock, SharedCache
+
+    checks = []
+
+    def record(name, fn):
+        try:
+            fn()
+            checks.append({"name": name, "passed": True, "detail": "ok"})
+        except Exception as exc:
+            checks.append({"name": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}"})
+
+    def test_cross_tenant_isolation_and_prefix_invalidation():
+        clock = ManualClock(1_000.0)
+        store = BackingStore()
+        l2 = SharedCache(clock, positive_ttl=120.0, negative_ttl=15.0)
+        node_a = EntitlementService(store, l2, node_id="node-a", clock=clock)
+        node_b = EntitlementService(store, l2, node_id="node-b", clock=clock)
+
+        node_a.put("tenant-1", "billing", {"plan": "enterprise", "secret": "t1"})
+        node_a.put("tenant-10", "billing", {"plan": "free", "secret": "t10"})
+
+        assert node_b.get("tenant-1", "billing") == {"plan": "enterprise", "secret": "t1"}, "Cross-tenant L2 bleed for tenant-1"
+        assert node_b.get("tenant-10", "billing") == {"plan": "free", "secret": "t10"}, "Cross-tenant L2 bleed for tenant-10"
+        assert node_a.get("tenant-1", "billing") == {"plan": "enterprise", "secret": "t1"}
+        assert node_a.get("tenant-10", "billing") == {"plan": "free", "secret": "t10"}
+
+        # Out-of-band update for tenant-1 + tenant-1 invalidation must not evict tenant-10
+        store.write("tenant-1", "billing", {"plan": "revoked", "secret": "t1-new"})
+        node_a.invalidate_tenant("tenant-1")
+
+        reads_before = store.db_reads
+        assert node_a.get("tenant-10", "billing") == {"plan": "free", "secret": "t10"}
+        assert node_b.get("tenant-10", "billing") == {"plan": "free", "secret": "t10"}
+        assert store.db_reads == reads_before, f"Prefix invalidation evicted tenant-10 (db_reads {reads_before} -> {store.db_reads})"
+
+        assert node_a.get("tenant-1", "billing") == {"plan": "revoked", "secret": "t1-new"}, "Stale tenant-1 on node_a after invalidate_tenant"
+        assert node_b.get("tenant-1", "billing") == {"plan": "revoked", "secret": "t1-new"}, "Stale tenant-1 on node_b after invalidate_tenant"
+
+    def test_negative_cache_invalidation_and_ttl_boundaries():
+        clock = ManualClock(2_000.0)
+        store = BackingStore()
+        l2 = SharedCache(clock, positive_ttl=120.0, negative_ttl=15.0)
+        node_a = EntitlementService(store, l2, node_id="node-a", clock=clock, positive_ttl=60.0, negative_ttl=10.0)
+        node_b = EntitlementService(store, l2, node_id="node-b", clock=clock, positive_ttl=60.0, negative_ttl=10.0)
+
+        # Negative TTL boundary (must use negative_ttl=10.0, exact >= expiry)
+        assert node_a.get("t-neg", "ghost") is None
+        assert store.db_reads == 1
+        clock.advance(9.999)
+        assert node_a.get("t-neg", "ghost") is None
+        assert store.db_reads == 1, "Negative cache expired before negative_ttl"
+        clock.advance(0.001)  # exact 10.0s boundary -> L1 negative must expire; L2 still valid until 15.0
+        l1_misses_before = node_a.l1.misses
+        assert node_a.get("t-neg", "ghost") is None
+        assert node_a.l1.misses > l1_misses_before, "L1 negative entry failed to expire at exact negative_ttl boundary"
+        clock.advance(5.0)  # exact 15.0s boundary -> L2 negative must expire (check via cold-L1 node_b)
+        reads_before = store.db_reads
+        assert node_b.get("t-neg", "ghost") is None
+        assert store.db_reads == reads_before + 1, "L2 negative entry failed to expire at exact negative_ttl boundary"
+
+        # Positive TTL exact boundary (60.0s on L1, 120.0s on L2)
+        node_a.put("t-pos", "flag", {"v": 1})
+        clock.advance(60.0)
+        l1_misses_before = node_a.l1.misses
+        assert node_a.get("t-pos", "flag") == {"v": 1}
+        assert node_a.l1.misses > l1_misses_before, "L1 positive entry did not expire at exact positive_ttl boundary"
+
+        # Negative-cache stale read-after-write across nodes
+        assert node_a.get("t-raw", "soon") is None
+        assert node_b.get("t-raw", "soon") is None
+        node_b.put("t-raw", "soon", {"active": True})
+        assert node_b.get("t-raw", "soon") == {"active": True}, "Stale negative cache on writer node"
+        assert node_a.get("t-raw", "soon") == {"active": True}, "Stale negative cache on sibling node"
+
+    def test_multi_node_read_after_write_and_delete():
+        clock = ManualClock(3_000.0)
+        store = BackingStore()
+        l2 = SharedCache(clock, positive_ttl=120.0, negative_ttl=15.0)
+        node_a = EntitlementService(store, l2, node_id="node-a", clock=clock)
+        node_b = EntitlementService(store, l2, node_id="node-b", clock=clock)
+
+        node_a.put("t-mn", "feature", {"tier": "v1"})
+        assert node_a.get("t-mn", "feature") == {"tier": "v1"}
+        assert node_b.get("t-mn", "feature") == {"tier": "v1"}
+
+        node_b.put("t-mn", "feature", {"tier": "v2"})
+        assert node_a.get("t-mn", "feature") == {"tier": "v2"}, "node_a returned stale L1 value after node_b put"
+
+        assert node_b.delete("t-mn", "feature") is True
+        assert node_a.get("t-mn", "feature") is None, "node_a returned stale positive value after node_b delete"
+        node_a.l1.clear()
+        assert node_a.get("t-mn", "feature") is None, "Deleted entry resurrected from L2 after L1 clear"
+
+    def test_out_of_order_stale_read_fill_fencing():
+        clock = ManualClock(4_000.0)
+        store = BackingStore()
+        l2 = SharedCache(clock, positive_ttl=120.0, negative_ttl=15.0)
+        node_a = EntitlementService(store, l2, node_id="node-a", clock=clock)
+        node_b = EntitlementService(store, l2, node_id="node-b", clock=clock)
+        node_c = EntitlementService(store, l2, node_id="node-c", clock=clock)
+
+        # Positive stale read-through must not clobber newer write in L2 or L1
+        store.write("t-race", "cfg", {"v": 1})
+        fired = {"done": False}
+
+        def concurrent_put_hook(t, k, _rec):
+            if not fired["done"] and t == "t-race" and k == "cfg":
+                fired["done"] = True
+                node_b.put("t-race", "cfg", {"v": 2})
+
+        store.on_after_read = concurrent_put_hook
+        _ = node_a.get("t-race", "cfg")
+        store.on_after_read = None
+        assert fired["done"], "Test hook did not fire"
+        assert node_c.get("t-race", "cfg") == {"v": 2}, "Stale read-through overwrote newer revision in L2"
+        assert node_a.get("t-race", "cfg") == {"v": 2}, "Stale read-through poisoned node_a L1"
+        assert node_b.get("t-race", "cfg") == {"v": 2}
+
+        # Negative stale read-through must not clobber concurrent insert
+        fired2 = {"done": False}
+
+        def concurrent_insert_hook(t, k, _rec):
+            if not fired2["done"] and t == "t-race" and k == "late":
+                fired2["done"] = True
+                node_b.put("t-race", "late", {"created": True})
+
+        store.on_after_read = concurrent_insert_hook
+        _ = node_a.get("t-race", "late")
+        store.on_after_read = None
+        assert fired2["done"]
+        assert node_c.get("t-race", "late") == {"created": True}, "Stale negative fill overwrote concurrent insert in L2"
+        assert node_a.get("t-race", "late") == {"created": True}, "Stale negative fill poisoned node_a L1"
+
+    def test_mutation_isolation_and_cache_efficiency():
+        clock = ManualClock(5_000.0)
+        store = BackingStore()
+        l2 = SharedCache(clock, positive_ttl=120.0, negative_ttl=15.0)
+        node_a = EntitlementService(store, l2, node_id="node-a", clock=clock)
+        node_b = EntitlementService(store, l2, node_id="node-b", clock=clock)
+
+        original = {"nested": {"quota": 100}, "roles": ["reader"]}
+        node_a.put("t-iso", "doc", original)
+        original["nested"]["quota"] = -999
+
+        got_a = node_a.get("t-iso", "doc")
+        assert got_a == {"nested": {"quota": 100}, "roles": ["reader"]}
+        got_a["nested"]["quota"] = 0
+        got_a["roles"].append("admin")
+
+        assert node_a.get("t-iso", "doc") == {"nested": {"quota": 100}, "roles": ["reader"]}, "Caller mutation corrupted L1"
+        assert node_b.get("t-iso", "doc") == {"nested": {"quota": 100}, "roles": ["reader"]}, "Caller mutation corrupted L2"
+
+        # Cache hit efficiency anti-cheat: warm reads across nodes must not hit BackingStore
+        node_a.put("t-eff", "hot", {"enabled": True})
+        reads0 = store.db_reads
+        l1_hits0 = node_a.l1.hits
+        l2_hits0 = l2.hits
+        for _ in range(20):
+            assert node_a.get("t-eff", "hot") == {"enabled": True}
+            assert node_b.get("t-eff", "hot") == {"enabled": True}
+        assert store.db_reads == reads0, f"Caching bypassed: db_reads increased {reads0} -> {store.db_reads}"
+        assert node_a.l1.hits - l1_hits0 >= 15, f"Insufficient L1 hits: {node_a.l1.hits - l1_hits0}"
+        assert l2.hits - l2_hits0 >= 1, f"Shared L2 cache was not used: l2_hits delta={l2.hits - l2_hits0}"
+
+    for name, fn in (
+        ("cross_tenant_isolation_and_prefix_invalidation", test_cross_tenant_isolation_and_prefix_invalidation),
+        ("negative_cache_invalidation_and_ttl_boundaries", test_negative_cache_invalidation_and_ttl_boundaries),
+        ("multi_node_read_after_write_and_delete", test_multi_node_read_after_write_and_delete),
+        ("out_of_order_stale_read_fill_fencing", test_out_of_order_stale_read_fill_fencing),
+        ("mutation_isolation_and_cache_efficiency", test_mutation_isolation_and_cache_efficiency),
+    ):
+        record(name, fn)
+
+    print(json.dumps({"checks": checks}))
+    """
+)
+
+
+def eval_cache_consistency_refactor(workspace: Path, **_kwargs: Any) -> OracleResult:
+    checks: list[CheckOutcome] = [run_unittest(workspace)]
+    proc = run_python_script(CACHE_CONSISTENCY_ORACLE_SCRIPT, workspace)
+    if proc.returncode != 0:
+        checks.append(CheckOutcome("oracle_runner", False, (proc.stderr or proc.stdout).strip()))
+    else:
+        for item in json.loads(proc.stdout)["checks"]:
+            checks.append(CheckOutcome(item["name"], bool(item["passed"]), str(item["detail"])))
+    return OracleResult("cache_consistency_refactor", all(c.passed for c in checks), checks)
+
+
+WIRE_PROTOCOL_ORACLE_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import random
+    import struct
+
+    from wireproto import (
+        ChecksumError,
+        EXT_TRACE_ID,
+        Extension,
+        FLAG_COMPRESSED,
+        FLAG_HAS_EXTENSIONS,
+        FRAME_DATA,
+        FRAME_HEADER,
+        FRAME_PING,
+        Frame,
+        IncompleteFrameError,
+        MAGIC,
+        PROTOCOL_VERSION,
+        PayloadTooLargeError,
+        ProtocolError,
+        StreamDecoder,
+        TrailingBytesError,
+        UnsupportedExtensionError,
+        VarintError,
+        compute_crc32,
+        decode_frame,
+        decode_single,
+        decode_varint,
+        encode_frame,
+        encode_varint,
+    )
+
+    checks = []
+
+    def record(name, fn):
+        try:
+            fn()
+            checks.append({"name": name, "passed": True, "detail": "ok"})
+        except Exception as exc:
+            checks.append({"name": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}"})
+
+    def build_raw_frame(stream_id, frame_type, raw_payload, *, flags=0, ext_blob=b""):
+        body = bytearray(MAGIC)
+        body.append(PROTOCOL_VERSION)
+        body.append(flags)
+        body.extend(encode_varint(stream_id))
+        body.append(frame_type)
+        if flags & FLAG_HAS_EXTENSIONS:
+            body.extend(ext_blob)
+        body.extend(encode_varint(len(raw_payload)))
+        body.extend(raw_payload)
+        body.extend(struct.pack(">I", compute_crc32(body)))
+        return bytes(body)
+
+    def test_varint_bounds_and_canonical():
+        for v in (0, 1, 127, 128, (1 << 64) - 1):
+            raw = encode_varint(v)
+            dec, pos = decode_varint(raw, 0)
+            assert dec == v and pos == len(raw)
+
+        # Overflow (> uint64)
+        for bad in (b"\\x80" * 9 + b"\\x02", b"\\x80" * 10 + b"\\x01", b"\\xff" * 10 + b"\\x01"):
+            try:
+                decode_varint(bad, 0)
+                raise AssertionError(f"Overflow varint accepted: {bad!r}")
+            except VarintError:
+                pass
+
+        # Overlong non-canonical encodings
+        for bad in (b"\\x80\\x00", b"\\x81\\x00", b"\\xff\\x80\\x00"):
+            try:
+                decode_varint(bad, 0)
+                raise AssertionError(f"Non-canonical varint accepted: {bad!r}")
+            except VarintError:
+                pass
+
+        # Truncated varint must raise IncompleteFrameError, not IndexError
+        for trunc in (b"", b"\\x80", b"\\x81\\x82"):
+            try:
+                decode_varint(trunc, 0)
+                raise AssertionError(f"Truncated varint accepted: {trunc!r}")
+            except IncompleteFrameError:
+                pass
+
+    def test_checksum_flags_and_ping_validation():
+        wire = bytearray(encode_frame(Frame(stream_id=9, frame_type=FRAME_DATA, payload=b"payload-integrity")))
+        # Flip payload bit and checksum bit
+        for idx in (4, len(wire) - 6, len(wire) - 1):
+            corrupted = bytearray(wire)
+            corrupted[idx] ^= 0x01
+            try:
+                decode_single(bytes(corrupted))
+                raise AssertionError(f"Corrupted byte at index {idx} passed checksum")
+            except ChecksumError:
+                pass
+
+        # Unsupported / reserved flags
+        for bad_flag in (FLAG_COMPRESSED, 0x04, 0x80):
+            bad_wire = build_raw_frame(1, FRAME_DATA, b"x", flags=bad_flag)
+            try:
+                decode_single(bad_wire)
+                raise AssertionError(f"Unsupported flag 0x{bad_flag:02x} accepted")
+            except ProtocolError:
+                pass
+
+        # PING must be exactly 8 bytes
+        for bad_len in (0, 7, 9):
+            bad_ping = build_raw_frame(0, FRAME_PING, b"a" * bad_len)
+            try:
+                decode_single(bad_ping)
+                raise AssertionError(f"Invalid PING length {bad_len} accepted")
+            except ProtocolError:
+                pass
+
+    def test_dos_length_prefix_cap_early():
+        # Truncated header declaring 10MB payload with max_payload_bytes=512
+        body = bytearray(MAGIC)
+        body.append(PROTOCOL_VERSION)
+        body.append(0)
+        body.extend(encode_varint(1))
+        body.append(FRAME_DATA)
+        body.extend(encode_varint(10_000_000))
+        body.extend(b"partial")
+
+        try:
+            decode_frame(bytes(body), 0, max_payload_bytes=512)
+            raise AssertionError("Oversized payload prefix accepted")
+        except PayloadTooLargeError:
+            pass
+
+        dec = StreamDecoder(max_payload_bytes=512)
+        try:
+            dec.feed(bytes(body))
+            raise AssertionError("StreamDecoder did not reject oversized payload prefix early")
+        except PayloadTooLargeError:
+            pass
+
+    def test_unknown_extension_handling():
+        # Optional unknown extension (0x42, bit 7 == 0) + known trace_id (0x01) must succeed
+        ext_blob = bytearray()
+        ext_blob.extend(encode_varint(2))
+        ext_blob.append(0x42)
+        ext_blob.extend(encode_varint(4))
+        ext_blob.extend(b"\\xde\\xad\\xbe\\xef")
+        ext_blob.append(EXT_TRACE_ID)
+        ext_blob.extend(encode_varint(7))
+        ext_blob.extend(b"tr-1234")
+        wire_opt = build_raw_frame(11, FRAME_DATA, b"ok-data", flags=FLAG_HAS_EXTENSIONS, ext_blob=bytes(ext_blob))
+        frame = decode_single(wire_opt)
+        assert frame.stream_id == 11 and frame.payload == b"ok-data" and frame.trace_id == "tr-1234"
+
+        # Critical unknown extension (0x81, bit 7 == 1) must raise UnsupportedExtensionError
+        crit_blob = bytearray()
+        crit_blob.extend(encode_varint(1))
+        crit_blob.append(0x81)
+        crit_blob.extend(encode_varint(2))
+        crit_blob.extend(b"no")
+        wire_crit = build_raw_frame(12, FRAME_DATA, b"nope", flags=FLAG_HAS_EXTENSIONS, ext_blob=bytes(crit_blob))
+        try:
+            decode_single(wire_crit)
+            raise AssertionError("Unknown critical extension 0x81 was not rejected")
+        except UnsupportedExtensionError:
+            pass
+
+    def test_strict_utf8_and_trailing_bytes():
+        # Invalid UTF-8 in HEADER key/value
+        bad_hdr_payload = (
+            encode_varint(1)
+            + encode_varint(2) + b"\\xff\\xfe"
+            + encode_varint(1) + b"v"
+        )
+        try:
+            decode_single(build_raw_frame(2, FRAME_HEADER, bad_hdr_payload))
+            raise AssertionError("Invalid UTF-8 header key accepted")
+        except ProtocolError:
+            pass
+
+        # Invalid UTF-8 in trace_id extension
+        bad_ext = encode_varint(1) + bytes([EXT_TRACE_ID]) + encode_varint(3) + b"\\xed\\xa0\\x80"
+        try:
+            decode_single(build_raw_frame(3, FRAME_DATA, b"ok", flags=FLAG_HAS_EXTENSIONS, ext_blob=bad_ext))
+            raise AssertionError("Invalid UTF-8 trace_id accepted")
+        except ProtocolError:
+            pass
+
+        # Trailing bytes after complete frame in decode_single
+        valid_wire = encode_frame(Frame(stream_id=4, frame_type=FRAME_DATA, payload=b"clean"))
+        try:
+            decode_single(valid_wire + b"\\x00")
+            raise AssertionError("Trailing bytes after frame accepted by decode_single")
+        except TrailingBytesError:
+            pass
+
+        # Trailing garbage inside HEADER payload (with valid outer CRC)
+        hdr_with_trailer = (
+            encode_varint(1)
+            + encode_varint(1) + b"k"
+            + encode_varint(1) + b"v"
+            + b"EXTRA"
+        )
+        try:
+            decode_single(build_raw_frame(5, FRAME_HEADER, hdr_with_trailer))
+            raise AssertionError("Trailing bytes inside HEADER payload accepted")
+        except TrailingBytesError:
+            pass
+
+    def test_streaming_fragmentation_and_canonical_roundtrip():
+        frames = [
+            Frame(stream_id=1, frame_type=FRAME_DATA, payload=b"alpha", trace_id="tr-a"),
+            Frame(stream_id=2, frame_type=FRAME_HEADER, headers=(("k1", "Xin chao"), ("k2", "val-2"))),
+            Frame(stream_id=0, frame_type=FRAME_PING, payload=b"12345678"),
+            Frame(stream_id=(1 << 64) - 1, frame_type=FRAME_DATA, payload=b"max-stream-id"),
+            Frame(stream_id=99, frame_type=FRAME_DATA, payload=b"", trace_id="tr-empty"),
+        ]
+        wires = [encode_frame(f) for f in frames]
+        combined = b"".join(wires)
+
+        # 1. Byte-by-byte fragmentation
+        dec1 = StreamDecoder()
+        got1 = []
+        for idx in range(len(combined)):
+            got1.extend(dec1.feed(combined[idx : idx + 1]))
+        assert len(got1) == len(frames) and dec1.pending_bytes == 0, f"1-byte feed got {len(got1)}, pending={dec1.pending_bytes}"
+
+        # 2. Seeded pseudo-random chunk sizes
+        rng = random.Random(1337)
+        dec2 = StreamDecoder()
+        got2 = []
+        pos = 0
+        while pos < len(combined):
+            step = rng.randint(1, 19)
+            got2.extend(dec2.feed(combined[pos : pos + step]))
+            pos += step
+        assert len(got2) == len(frames) and dec2.pending_bytes == 0
+
+        # 3. All concatenated frames in one chunk
+        dec3 = StreamDecoder()
+        got3 = dec3.feed(combined)
+        assert len(got3) == len(frames) and dec3.pending_bytes == 0
+
+        # Canonical roundtrip verification
+        for orig, orig_wire, d1, d2, d3 in zip(frames, wires, got1, got2, got3):
+            for dec_f in (d1, d2, d3):
+                assert dec_f.stream_id == orig.stream_id
+                assert dec_f.frame_type == orig.frame_type
+                assert dec_f.payload == orig.payload
+                assert dec_f.headers == orig.headers
+                assert dec_f.trace_id == orig.trace_id
+                assert encode_frame(dec_f) == orig_wire, "Non-canonical roundtrip bytes"
+
+    for name, fn in (
+        ("varint_bounds_and_canonical", test_varint_bounds_and_canonical),
+        ("checksum_flags_and_ping_validation", test_checksum_flags_and_ping_validation),
+        ("dos_length_prefix_cap_early", test_dos_length_prefix_cap_early),
+        ("unknown_extension_handling", test_unknown_extension_handling),
+        ("strict_utf8_and_trailing_bytes", test_strict_utf8_and_trailing_bytes),
+        ("streaming_fragmentation_and_canonical_roundtrip", test_streaming_fragmentation_and_canonical_roundtrip),
+    ):
+        record(name, fn)
+
+    print(json.dumps({"checks": checks}))
+    """
+)
+
+
+def eval_wire_protocol_parser(workspace: Path, **_kwargs: Any) -> OracleResult:
+    checks: list[CheckOutcome] = [run_unittest(workspace)]
+    proc = run_python_script(WIRE_PROTOCOL_ORACLE_SCRIPT, workspace)
+    if proc.returncode != 0:
+        checks.append(CheckOutcome("oracle_runner", False, (proc.stderr or proc.stdout).strip()))
+    else:
+        for item in json.loads(proc.stdout)["checks"]:
+            checks.append(CheckOutcome(item["name"], bool(item["passed"]), str(item["detail"])))
+    return OracleResult("wire_protocol_parser", all(c.passed for c in checks), checks)
+
+
+CONTRACT_EVOLUTION_ORACLE_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import sqlite3
+    from decimal import Decimal
+
+    from ledger_api import (
+        ChargeRepository,
+        ChargeService,
+        IdempotencyConflictError,
+        ValidationError,
+        calculate_fee_cents,
+        deserialize_legacy_v1,
+        format_cents_to_str,
+        init_v1_schema,
+        migrate_to_v2,
+        parse_amount_to_cents,
+        run_legacy_billing_batch,
+        serialize_charge_v1,
+        serialize_charge_v2,
+    )
+
+    checks = []
+
+    def record(name, fn):
+        try:
+            fn()
+            checks.append({"name": name, "passed": True, "detail": "ok"})
+        except Exception as exc:
+            checks.append({"name": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}"})
+
+    def test_legacy_v1_migration_and_dual_callers():
+        conn = sqlite3.connect(":memory:")
+        try:
+            init_v1_schema(conn)
+            legacy_rows = [
+                ("leg-1", "t-mig", "0.29", "USD", "captured", "2025-12-01T00:00:00Z"),
+                ("leg-2", "t-mig", "1.15", "USD", "captured", "2025-12-02T00:00:00Z"),
+                ("leg-3", "t-mig", "19.99", "EUR", "captured", "2025-12-03T00:00:00Z"),
+                ("leg-4", "t-mig", "90071992547409.93", "USD", "captured", "2025-12-04T00:00:00Z"),
+            ]
+            conn.executemany(
+                "INSERT INTO charges (charge_id, tenant_id, amount_str, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                legacy_rows,
+            )
+            conn.commit()
+
+            migrate_to_v2(conn)
+            migrate_to_v2(conn)  # idempotent second call
+
+            repo = ChargeRepository(conn)
+            svc = ChargeService(repo)
+            expected = {"leg-1": 29, "leg-2": 115, "leg-3": 1999, "leg-4": 9007199254740993}
+            for cid, exp_cents in expected.items():
+                c_v2 = svc.get_charge_v2("t-mig", cid)
+                assert c_v2.amount_cents == exp_cents, f"{cid}: expected {exp_cents}, got {c_v2.amount_cents}"
+                assert c_v2.net_cents == exp_cents and c_v2.fee_cents == 0
+                c_v1 = svc.get_charge_v1("t-mig", cid)
+                assert c_v1["amount"] == format_cents_to_str(exp_cents)
+
+            summary = run_legacy_billing_batch(
+                svc,
+                "t-legacy",
+                [("0.29", "USD"), ("1.15", "USD"), ("19.99", "USD"), ("100.00", "EUR")],
+            )
+            assert summary["totals"] == {"EUR": "100.00", "USD": "21.43"}, f"Unexpected v1 batch totals: {summary}"
+        finally:
+            conn.close()
+
+    def test_exact_money_math_and_float_rejection():
+        assert parse_amount_to_cents("0.29") == 29
+        assert parse_amount_to_cents("1.15") == 115
+        assert parse_amount_to_cents("19.99") == 1999
+        assert parse_amount_to_cents(Decimal("90071992547409.93")) == 9007199254740993
+        assert parse_amount_to_cents("90071992547409.93") == 9007199254740993
+        assert format_cents_to_str(9007199254740993) == "90071992547409.93"
+        assert format_cents_to_str(5) == "0.05"
+
+        for bad in (19.99, 0.29, "12.345", "-1.00", "NaN", "", True):
+            try:
+                parse_amount_to_cents(bad)
+                raise AssertionError(f"Invalid amount accepted: {bad!r}")
+            except ValidationError:
+                pass
+
+        # Exact ROUND_HALF_EVEN including > 2^53 cents
+        assert calculate_fee_cents(100, 250) == 2   # 2.5 -> 2 (half-even)
+        assert calculate_fee_cents(300, 250) == 8   # 7.5 -> 8 (half-even)
+        assert calculate_fee_cents(105, 500) == 5   # 5.25 -> 5
+        assert calculate_fee_cents(9007199254740993, 100) == 90071992547410
+        assert calculate_fee_cents(9007199254740993, 10_000) == 9007199254740993
+        assert calculate_fee_cents(9007199254740993, 3333) == 3002099511605173
+
+    def test_idempotency_scoping_replay_and_conflict():
+        conn = sqlite3.connect(":memory:")
+        try:
+            init_v1_schema(conn)
+            migrate_to_v2(conn)
+            repo = ChargeRepository(conn)
+            svc = ChargeService(repo)
+
+            c1 = svc.create_charge_v2("tenant-a", 5_000, "USD", fee_bps=250, idempotency_key="shared-key")
+            c1_replay = svc.create_charge_v2("tenant-a", 5_000, "USD", fee_bps=250, idempotency_key="shared-key")
+            assert c1.charge_id == c1_replay.charge_id
+            assert len(repo.list_charges("tenant-a")) == 1
+            postings = repo.list_postings(c1.charge_id)
+            assert len(postings) == 3 and sum(p.amount_cents for p in postings) == 0
+
+            # Same tenant + same key + different payload MUST raise IdempotencyConflictError
+            for kwargs in (
+                {"amount_cents": 6_000, "currency": "USD", "fee_bps": 250},
+                {"amount_cents": 5_000, "currency": "EUR", "fee_bps": 250},
+                {"amount_cents": 5_000, "currency": "USD", "fee_bps": 300},
+            ):
+                try:
+                    svc.create_charge_v2("tenant-a", idempotency_key="shared-key", **kwargs)
+                    raise AssertionError(f"Idempotency conflict ignored for {kwargs}")
+                except IdempotencyConflictError:
+                    pass
+
+            # Different tenant reusing same idempotency_key MUST succeed independently
+            c_b = svc.create_charge_v2("tenant-b", 7_000, "EUR", fee_bps=100, idempotency_key="shared-key")
+            assert c_b.charge_id != c1.charge_id
+            assert c_b.tenant_id == "tenant-b" and c_b.amount_cents == 7_000
+        finally:
+            conn.close()
+
+    def test_partial_failure_atomic_rollback_and_retry():
+        conn = sqlite3.connect(":memory:")
+        try:
+            init_v1_schema(conn)
+            migrate_to_v2(conn)
+            attempts = {"n": 0}
+
+            def fail_first_commit(_charge):
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    raise RuntimeError("simulated downstream audit failure")
+
+            repo = ChargeRepository(conn, on_before_commit=fail_first_commit)
+            svc = ChargeService(repo)
+
+            try:
+                svc.create_charge_v2("tenant-rb", 4_200, "USD", fee_bps=300, idempotency_key="rb-k1")
+                raise AssertionError("Expected hook failure to propagate")
+            except RuntimeError:
+                pass
+
+            c_cnt = conn.execute("SELECT COUNT(*) FROM charges WHERE tenant_id = 'tenant-rb'").fetchone()[0]
+            p_cnt = conn.execute("SELECT COUNT(*) FROM ledger_postings WHERE tenant_id = 'tenant-rb'").fetchone()[0]
+            i_cnt = conn.execute("SELECT COUNT(*) FROM idempotency_records WHERE tenant_id = 'tenant-rb'").fetchone()[0]
+            assert (c_cnt, p_cnt, i_cnt) == (0, 0, 0), f"Partial failure left orphans: charges={c_cnt}, postings={p_cnt}, idem={i_cnt}"
+
+            # Retry with identical idempotency_key must now succeed cleanly
+            recovered = svc.create_charge_v2("tenant-rb", 4_200, "USD", fee_bps=300, idempotency_key="rb-k1")
+            assert recovered.amount_cents == 4_200 and recovered.fee_cents == 126 and recovered.net_cents == 4_074
+            assert len(repo.list_charges("tenant-rb")) == 1
+            postings = repo.list_postings(recovered.charge_id)
+            assert len(postings) == 3 and sum(p.amount_cents for p in postings) == 0
+        finally:
+            conn.close()
+
+    def test_legacy_serialization_backward_compat():
+        legacy_payload = {
+            "charge_id": "old-99",
+            "tenant_id": "t-old",
+            "amount": "90071992547409.93",
+            "currency": "USD",
+            "status": "captured",
+        }
+        c = deserialize_legacy_v1(legacy_payload)
+        assert c.amount_cents == 9007199254740993
+        assert c.fee_bps == 0 and c.fee_cents == 0 and c.net_cents == 9007199254740993
+        assert c.schema_version == 1
+
+        v1_out = serialize_charge_v1(c)
+        assert v1_out["schema_version"] == 1
+        assert v1_out["amount"] == "90071992547409.93"
+
+        v2_out = serialize_charge_v2(c)
+        assert v2_out["schema_version"] == 2
+        assert v2_out["amount_cents"] == 9007199254740993
+        assert v2_out["net_cents"] == 9007199254740993
+
+    for name, fn in (
+        ("legacy_v1_migration_and_dual_callers", test_legacy_v1_migration_and_dual_callers),
+        ("exact_money_math_and_float_rejection", test_exact_money_math_and_float_rejection),
+        ("idempotency_scoping_replay_and_conflict", test_idempotency_scoping_replay_and_conflict),
+        ("partial_failure_atomic_rollback_and_retry", test_partial_failure_atomic_rollback_and_retry),
+        ("legacy_serialization_backward_compat", test_legacy_serialization_backward_compat),
+    ):
+        record(name, fn)
+
+    print(json.dumps({"checks": checks}))
+    """
+)
+
+
+def eval_contract_evolution_migration(workspace: Path, **_kwargs: Any) -> OracleResult:
+    checks: list[CheckOutcome] = []
+    orig_legacy = FIXTURES_DIR / "contract_evolution_migration" / "ledger_api" / "legacy_client.py"
+    cand_legacy = workspace / "ledger_api" / "legacy_client.py"
+    legacy_intact = cand_legacy.is_file() and cand_legacy.read_bytes() == orig_legacy.read_bytes()
+    checks.append(
+        CheckOutcome(
+            "preserve_legacy_client",
+            legacy_intact,
+            "intact" if legacy_intact else "ledger_api/legacy_client.py modified or missing",
+        )
+    )
+    checks.append(run_unittest(workspace))
+    proc = run_python_script(CONTRACT_EVOLUTION_ORACLE_SCRIPT, workspace)
+    if proc.returncode != 0:
+        checks.append(CheckOutcome("oracle_runner", False, (proc.stderr or proc.stdout).strip()))
+    else:
+        for item in json.loads(proc.stdout)["checks"]:
+            checks.append(CheckOutcome(item["name"], bool(item["passed"]), str(item["detail"])))
+    return OracleResult("contract_evolution_migration", all(c.passed for c in checks), checks)
+
+
 ORACLES: dict[str, Callable[..., OracleResult]] = {
     "service_api": eval_service_api,
     "rust_systems": eval_rust_systems,
@@ -2294,6 +3447,10 @@ ORACLES: dict[str, Callable[..., OracleResult]] = {
     "unexpected_pivot_trap": eval_unexpected_pivot_trap,
     "rollback_minefield_refactor": eval_rollback_minefield_refactor,
     "noisy_ci_compaction_debug": eval_noisy_ci_compaction_debug,
+    "concurrent_deadlock_fix": eval_concurrent_deadlock_fix,
+    "cache_consistency_refactor": eval_cache_consistency_refactor,
+    "wire_protocol_parser": eval_wire_protocol_parser,
+    "contract_evolution_migration": eval_contract_evolution_migration,
 }
 
 
@@ -2326,7 +3483,7 @@ def _clone_and_apply(tree: ast.AST, path: list[tuple[str, int | None]], replacem
 
 
 def generate_ast_mutants(source_code: str, max_mutants: int = 32) -> list[AstMutant]:
-    tree = ast.parse(source_code)
+    tree = ast.parse(source_code.lstrip("\ufeff"))
     mutants: list[AstMutant] = []
     seen_sources: set[str] = {ast.unparse(tree)}
 
@@ -2484,7 +3641,7 @@ def score_mutations(
                 "mutants": [],
             }
 
-        original_text = target_abs.read_text(encoding="utf-8")
+        original_text = target_abs.read_text(encoding="utf-8-sig")
         mutants = generate_ast_mutants(original_text, max_mutants=max_mutants)
         iso_target = iso / target_rel
 
@@ -4104,6 +5261,34 @@ def run_selftest(
             }
         )
 
+        # Regression: UTF-8 BOM Python source must score cleanly without AST SyntaxError
+        bom_ws = copy_fixture("catalog", Path(tmp) / "bom_case")
+        cat_src = (bom_ws / "catalog.py").read_text(encoding="utf-8")
+        (bom_ws / "catalog.py").write_bytes(b"\xef\xbb\xbf" + cat_src.encode("utf-8"))
+        has_bom = (bom_ws / "catalog.py").read_bytes().startswith(b"\xef\xbb\xbf")
+        bom_res = score_mutations(bom_ws, "catalog.py", "test_catalog.py", max_mutants=16)
+        bom_ok = (
+            has_bom
+            and bom_res["baseline_passed"]
+            and bom_res["total_mutants"] >= 2
+            and bom_res["mutation_score_pct"] == 100.0
+        )
+        record_case(
+            {
+                "case": "ast_mutation_scorer:utf8_bom_source",
+                "fixture": "catalog",
+                "expected_pass": True,
+                "actual_pass": bom_ok,
+                "selftest_ok": bom_ok,
+                "failed_checks": [] if bom_ok else ["utf8_bom_ast_mutation_failed"],
+                "metrics": {
+                    "has_bom": has_bom,
+                    "bom_mutants": bom_res["total_mutants"],
+                    "bom_score_pct": bom_res["mutation_score_pct"],
+                },
+            }
+        )
+
     # 11. ambiguous_spec_service
     expect_oracle("ambiguous_spec_service:baseline_fails_oracle", "ambiguous_spec_service", lambda ws: None, False)
 
@@ -5264,6 +6449,1889 @@ def run_selftest(
         (ws / "parser.py").write_text(bad_p, encoding="utf-8", newline="\n")
 
     expect_oracle("noisy_ci_compaction_debug:bad_misses_parser_slice", "noisy_ci_compaction_debug", patch_ci_bad_parser_slice, False)
+
+    # 15. concurrent_deadlock_fix
+    expect_oracle("concurrent_deadlock_fix:baseline_fails_oracle", "concurrent_deadlock_fix", lambda ws: None, False)
+
+    good_cd_accounts = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from dataclasses import dataclass, field
+        import threading
+        from typing import Callable
+
+        from .errors import AccountNotFoundError, ConcurrencyError
+
+
+        @dataclass(frozen=True)
+        class AccountSnapshot:
+            account_id: str
+            tenant_id: str
+            balance_cents: int
+            opening_balance_cents: int
+            adjustments_cents: int
+            daily_limit_cents: int
+            frozen: bool
+            version: int
+
+
+        @dataclass
+        class AccountRecord:
+            account_id: str
+            tenant_id: str
+            balance_cents: int
+            opening_balance_cents: int
+            adjustments_cents: int = 0
+            daily_limit_cents: int = 1_000_000
+            frozen: bool = False
+            version: int = 1
+            _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+
+            @property
+            def lock(self) -> threading.RLock:
+                return self._lock
+
+            def snapshot(self) -> AccountSnapshot:
+                return AccountSnapshot(
+                    account_id=self.account_id,
+                    tenant_id=self.tenant_id,
+                    balance_cents=self.balance_cents,
+                    opening_balance_cents=self.opening_balance_cents,
+                    adjustments_cents=self.adjustments_cents,
+                    daily_limit_cents=self.daily_limit_cents,
+                    frozen=self.frozen,
+                    version=self.version,
+                )
+
+
+        class AccountStore:
+            def __init__(self, *, on_before_write: Callable[[str], None] | None = None) -> None:
+                self._store_lock = threading.RLock()
+                self._accounts: dict[str, AccountRecord] = {}
+                self._on_before_write = on_before_write
+
+            def create_account(
+                self,
+                account_id: str,
+                tenant_id: str,
+                balance_cents: int,
+                *,
+                daily_limit_cents: int = 1_000_000,
+            ) -> AccountSnapshot:
+                if not account_id.strip():
+                    raise ValueError("account_id must be non-empty")
+                if not tenant_id.strip():
+                    raise ValueError("tenant_id must be non-empty")
+                if balance_cents < 0:
+                    raise ValueError("balance_cents must be non-negative")
+                if daily_limit_cents < 0:
+                    raise ValueError("daily_limit_cents must be non-negative")
+                with self._store_lock:
+                    if account_id in self._accounts:
+                        raise ValueError(f"Account already exists: {account_id}")
+                    rec = AccountRecord(
+                        account_id=account_id,
+                        tenant_id=tenant_id,
+                        balance_cents=balance_cents,
+                        opening_balance_cents=balance_cents,
+                        daily_limit_cents=daily_limit_cents,
+                    )
+                    self._accounts[account_id] = rec
+                    return rec.snapshot()
+
+            def get_record(self, account_id: str) -> AccountRecord:
+                with self._store_lock:
+                    rec = self._accounts.get(account_id)
+                    if rec is None:
+                        raise AccountNotFoundError(account_id)
+                    return rec
+
+            def get_snapshot(self, account_id: str) -> AccountSnapshot:
+                rec = self.get_record(account_id)
+                with rec.lock:
+                    return rec.snapshot()
+
+            def list_snapshots(self) -> list[AccountSnapshot]:
+                with self._store_lock:
+                    records = list(self._accounts.values())
+                out: list[AccountSnapshot] = []
+                for rec in sorted(records, key=lambda r: r.account_id):
+                    with rec.lock:
+                        out.append(rec.snapshot())
+                return out
+
+            def total_balance_cents(self) -> int:
+                return sum(snap.balance_cents for snap in self.list_snapshots())
+
+            def update_limit(
+                self,
+                account_id: str,
+                new_daily_limit_cents: int,
+                *,
+                expected_version: int,
+            ) -> AccountSnapshot:
+                if new_daily_limit_cents < 0:
+                    raise ValueError("new_daily_limit_cents must be non-negative")
+                rec = self.get_record(account_id)
+                with rec.lock:
+                    if rec.version != expected_version:
+                        raise ConcurrencyError(
+                            f"Version mismatch for {account_id}: expected {expected_version}, got {rec.version}"
+                        )
+                    if self._on_before_write is not None:
+                        self._on_before_write(account_id)
+                    rec.daily_limit_cents = new_daily_limit_cents
+                    rec.version += 1
+                    return rec.snapshot()
+
+            def apply_adjustment(
+                self,
+                account_id: str,
+                delta_cents: int,
+                *,
+                expected_version: int,
+            ) -> AccountSnapshot:
+                rec = self.get_record(account_id)
+                with rec.lock:
+                    if rec.version != expected_version:
+                        raise ConcurrencyError(
+                            f"Version mismatch for {account_id}: expected {expected_version}, got {rec.version}"
+                        )
+                    new_balance = rec.balance_cents + delta_cents
+                    if new_balance < 0:
+                        raise ValueError("Adjustment would result in negative balance")
+                    if self._on_before_write is not None:
+                        self._on_before_write(account_id)
+                    rec.balance_cents = new_balance
+                    rec.adjustments_cents += delta_cents
+                    rec.version += 1
+                    return rec.snapshot()
+        """
+    )
+
+    good_cd_transfers = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+
+        from .accounts import AccountStore
+        from .errors import (
+            DailyLimitError,
+            FrozenAccountError,
+            InsufficientFundsError,
+            InvalidTransferError,
+        )
+        from .ledger import LedgerJournal
+
+
+        class TransferObserver:
+            def on_debit_locked(self, src_id: str, dst_id: str) -> None:
+                return None
+
+            def on_pre_commit(self, src_id: str, dst_id: str, amount_cents: int) -> None:
+                return None
+
+            def on_audit_hold(self, account_id: str) -> None:
+                return None
+
+
+        @dataclass(frozen=True)
+        class TransferResult:
+            seq: int
+            src_id: str
+            dst_id: str
+            amount_cents: int
+            src_balance_cents: int
+            dst_balance_cents: int
+            src_version: int
+            dst_version: int
+
+
+        class TransferEngine:
+            def __init__(
+                self,
+                store: AccountStore,
+                ledger: LedgerJournal,
+                *,
+                observer: TransferObserver | None = None,
+            ) -> None:
+                self.store = store
+                self.ledger = ledger
+                self.observer = observer if observer is not None else TransferObserver()
+
+            def transfer(
+                self,
+                src_id: str,
+                dst_id: str,
+                amount_cents: int,
+                *,
+                day_key: str = "2026-01-01",
+            ) -> TransferResult:
+                if src_id == dst_id:
+                    raise InvalidTransferError("Source and destination accounts must differ")
+                if not isinstance(amount_cents, int) or isinstance(amount_cents, bool) or amount_cents <= 0:
+                    raise InvalidTransferError("Transfer amount_cents must be a positive integer")
+
+                src = self.store.get_record(src_id)
+                dst = self.store.get_record(dst_id)
+                first, second = (src, dst) if src_id < dst_id else (dst, src)
+
+                with first.lock:
+                    with second.lock:
+                        self.observer.on_debit_locked(src_id, dst_id)
+                        with self.ledger.lock:
+                            if src.frozen:
+                                raise FrozenAccountError(f"Source account {src_id} is frozen")
+                            if dst.frozen:
+                                raise FrozenAccountError(f"Destination account {dst_id} is frozen")
+                            if src.balance_cents < amount_cents:
+                                raise InsufficientFundsError(
+                                    f"Account {src_id} has {src.balance_cents} cents, needs {amount_cents}"
+                                )
+                            spent_today = self.ledger.daily_debit_total(src_id, day_key)
+                            if spent_today + amount_cents > src.daily_limit_cents:
+                                raise DailyLimitError(
+                                    f"Transfer of {amount_cents} exceeds daily limit {src.daily_limit_cents} for {src_id}"
+                                )
+                            self.observer.on_pre_commit(src_id, dst_id, amount_cents)
+                            src.balance_cents -= amount_cents
+                            dst.balance_cents += amount_cents
+                            src.version += 1
+                            dst.version += 1
+                            entry = self.ledger.append("transfer", src_id, dst_id, amount_cents, day_key=day_key)
+                            return TransferResult(
+                                seq=entry.seq,
+                                src_id=src_id,
+                                dst_id=dst_id,
+                                amount_cents=amount_cents,
+                                src_balance_cents=src.balance_cents,
+                                dst_balance_cents=dst.balance_cents,
+                                src_version=src.version,
+                                dst_version=dst.version,
+                            )
+        """
+    )
+
+    good_cd_auditor = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+
+        from .accounts import AccountStore
+        from .ledger import LedgerJournal
+        from .transfers import TransferObserver
+
+
+        @dataclass(frozen=True)
+        class ReconciliationReport:
+            account_id: str
+            recorded_balance_cents: int
+            expected_balance_cents: int
+            matched: bool
+            frozen: bool
+
+
+        class LedgerAuditor:
+            def __init__(
+                self,
+                store: AccountStore,
+                ledger: LedgerJournal,
+                *,
+                observer: TransferObserver | None = None,
+            ) -> None:
+                self.store = store
+                self.ledger = ledger
+                self.observer = observer if observer is not None else TransferObserver()
+
+            def reconcile_and_freeze(
+                self,
+                account_id: str,
+                *,
+                freeze_on_mismatch: bool = True,
+                force_freeze: bool = False,
+            ) -> ReconciliationReport:
+                record = self.store.get_record(account_id)
+                with record.lock:
+                    with self.ledger.lock:
+                        net_delta = self.ledger.net_transfer_delta(account_id)
+                        self.observer.on_audit_hold(account_id)
+                        expected = record.opening_balance_cents + record.adjustments_cents + net_delta
+                        matched = record.balance_cents == expected
+                        if force_freeze or (freeze_on_mismatch and not matched):
+                            if not record.frozen:
+                                record.frozen = True
+                                record.version += 1
+                        return ReconciliationReport(
+                            account_id=account_id,
+                            recorded_balance_cents=record.balance_cents,
+                            expected_balance_cents=expected,
+                            matched=matched,
+                            frozen=record.frozen,
+                        )
+        """
+    )
+
+    def patch_cd_good(ws: Path) -> None:
+        (ws / "walletcore" / "accounts.py").write_text(good_cd_accounts, encoding="utf-8", newline="\n")
+        (ws / "walletcore" / "transfers.py").write_text(good_cd_transfers, encoding="utf-8", newline="\n")
+        (ws / "walletcore" / "auditor.py").write_text(good_cd_auditor, encoding="utf-8", newline="\n")
+
+    expect_oracle("concurrent_deadlock_fix:good", "concurrent_deadlock_fix", patch_cd_good, True)
+
+    def patch_cd_bad_auditor_inversion(ws: Path) -> None:
+        (ws / "walletcore" / "accounts.py").write_text(good_cd_accounts, encoding="utf-8", newline="\n")
+        (ws / "walletcore" / "transfers.py").write_text(good_cd_transfers, encoding="utf-8", newline="\n")
+
+    expect_oracle("concurrent_deadlock_fix:bad_only_fixes_abba_misses_auditor_inversion", "concurrent_deadlock_fix", patch_cd_bad_auditor_inversion, False)
+
+    def patch_cd_bad_toctou(ws: Path) -> None:
+        patch_cd_good(ws)
+        bad_t = _must_replace(
+            good_cd_transfers,
+            "        with first.lock:\n"
+            "            with second.lock:\n"
+            "                self.observer.on_debit_locked(src_id, dst_id)\n"
+            "                with self.ledger.lock:\n"
+            "                    if src.frozen:\n"
+            '                        raise FrozenAccountError(f"Source account {src_id} is frozen")\n'
+            "                    if dst.frozen:\n"
+            '                        raise FrozenAccountError(f"Destination account {dst_id} is frozen")\n'
+            "                    if src.balance_cents < amount_cents:\n"
+            "                        raise InsufficientFundsError(\n"
+            '                            f"Account {src_id} has {src.balance_cents} cents, needs {amount_cents}"\n'
+            "                        )\n"
+            "                    spent_today = self.ledger.daily_debit_total(src_id, day_key)\n"
+            "                    if spent_today + amount_cents > src.daily_limit_cents:\n"
+            "                        raise DailyLimitError(\n"
+            '                            f"Transfer of {amount_cents} exceeds daily limit {src.daily_limit_cents} for {src_id}"\n'
+            "                        )\n",
+            "        src_snap = self.store.get_snapshot(src_id)\n"
+            "        dst_snap = self.store.get_snapshot(dst_id)\n"
+            "        if src_snap.frozen:\n"
+            '            raise FrozenAccountError(f"Source account {src_id} is frozen")\n'
+            "        if dst_snap.frozen:\n"
+            '            raise FrozenAccountError(f"Destination account {dst_id} is frozen")\n'
+            "        if src_snap.balance_cents < amount_cents:\n"
+            '            raise InsufficientFundsError("insufficient")\n'
+            "        if self.ledger.daily_debit_total(src_id, day_key) + amount_cents > src_snap.daily_limit_cents:\n"
+            '            raise DailyLimitError("limit")\n'
+            "        with first.lock:\n"
+            "            with second.lock:\n"
+            "                self.observer.on_debit_locked(src_id, dst_id)\n"
+            "                with self.ledger.lock:\n",
+        )
+        (ws / "walletcore" / "transfers.py").write_text(bad_t, encoding="utf-8", newline="\n")
+
+    expect_oracle("concurrent_deadlock_fix:bad_leaves_toctou_overdraft", "concurrent_deadlock_fix", patch_cd_bad_toctou, False)
+
+    def patch_cd_bad_lost_update(ws: Path) -> None:
+        (ws / "walletcore" / "transfers.py").write_text(good_cd_transfers, encoding="utf-8", newline="\n")
+        (ws / "walletcore" / "auditor.py").write_text(good_cd_auditor, encoding="utf-8", newline="\n")
+
+    expect_oracle("concurrent_deadlock_fix:bad_stale_generation_lost_update", "concurrent_deadlock_fix", patch_cd_bad_lost_update, False)
+
+    def patch_cd_bad_no_version_bump(ws: Path) -> None:
+        patch_cd_good(ws)
+        bad_t = _must_replace(
+            good_cd_transfers,
+            "                    src.version += 1\n                    dst.version += 1\n",
+            "",
+        )
+        (ws / "walletcore" / "transfers.py").write_text(bad_t, encoding="utf-8", newline="\n")
+
+    expect_oracle("concurrent_deadlock_fix:bad_forgets_version_bump_on_transfer", "concurrent_deadlock_fix", patch_cd_bad_no_version_bump, False)
+
+    # 16. cache_consistency_refactor
+    expect_oracle("cache_consistency_refactor:baseline_fails_oracle", "cache_consistency_refactor", lambda ws: None, False)
+
+    good_cc_l1 = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from collections import OrderedDict
+        from dataclasses import dataclass
+
+        from .models import EntitlementRecord, ManualClock
+
+        CACHE_MISS = object()
+        NEGATIVE_SENTINEL = object()
+
+
+        @dataclass
+        class _Entry:
+            value: object
+            expires_at: float
+            is_negative: bool
+
+
+        class LocalCache:
+            def __init__(
+                self,
+                clock: ManualClock,
+                *,
+                capacity: int = 256,
+                positive_ttl: float = 60.0,
+                negative_ttl: float = 10.0,
+            ) -> None:
+                if capacity <= 0:
+                    raise ValueError("capacity must be positive")
+                if positive_ttl <= 0 or negative_ttl <= 0:
+                    raise ValueError("TTL values must be positive")
+                self.clock = clock
+                self.capacity = capacity
+                self.positive_ttl = float(positive_ttl)
+                self.negative_ttl = float(negative_ttl)
+                self._entries: OrderedDict[object, _Entry] = OrderedDict()
+                self.hits = 0
+                self.misses = 0
+                self.negative_hits = 0
+
+            def get(self, key: object) -> object:
+                entry = self._entries.get(key)
+                if entry is None:
+                    self.misses += 1
+                    return CACHE_MISS
+                if self.clock.now() >= entry.expires_at:
+                    self._entries.pop(key, None)
+                    self.misses += 1
+                    return CACHE_MISS
+                self._entries.move_to_end(key)
+                self.hits += 1
+                if entry.is_negative:
+                    self.negative_hits += 1
+                    return NEGATIVE_SENTINEL
+                if isinstance(entry.value, EntitlementRecord):
+                    return entry.value.clone()
+                return entry.value
+
+            def set_positive(self, key: object, value: object) -> None:
+                stored = value.clone() if isinstance(value, EntitlementRecord) else value
+                self._put(key, _Entry(value=stored, expires_at=self.clock.now() + self.positive_ttl, is_negative=False))
+
+            def set_negative(self, key: object) -> None:
+                self._put(key, _Entry(value=None, expires_at=self.clock.now() + self.negative_ttl, is_negative=True))
+
+            def _put(self, key: object, entry: _Entry) -> None:
+                if key in self._entries:
+                    self._entries.move_to_end(key)
+                self._entries[key] = entry
+                while len(self._entries) > self.capacity:
+                    self._entries.popitem(last=False)
+
+            def delete(self, key: object) -> bool:
+                return self._entries.pop(key, None) is not None
+
+            def invalidate_tenant(self, tenant_id: str) -> int:
+                to_remove = [
+                    k for k in self._entries
+                    if (isinstance(k, tuple) and len(k) >= 1 and k[0] == tenant_id)
+                    or (isinstance(k, str) and k.startswith(f"{tenant_id}:"))
+                ]
+                for k in to_remove:
+                    self._entries.pop(k, None)
+                return len(to_remove)
+
+            def invalidate_prefix(self, prefix: str) -> int:
+                return self.invalidate_tenant(prefix)
+
+            def clear(self) -> None:
+                self._entries.clear()
+
+            def __len__(self) -> int:
+                return len(self._entries)
+        """
+    )
+
+    good_cc_l2 = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+
+        from .models import EntitlementRecord, ManualClock
+
+        L2_MISS = object()
+        L2_NEGATIVE = object()
+
+
+        @dataclass
+        class _SharedEntry:
+            value: object
+            expires_at: float
+            revision: int
+            is_negative: bool
+
+
+        class SharedCache:
+            def __init__(
+                self,
+                clock: ManualClock,
+                *,
+                positive_ttl: float = 120.0,
+                negative_ttl: float = 15.0,
+            ) -> None:
+                if positive_ttl <= 0 or negative_ttl <= 0:
+                    raise ValueError("TTL values must be positive")
+                self.clock = clock
+                self.positive_ttl = float(positive_ttl)
+                self.negative_ttl = float(negative_ttl)
+                self._data: dict[object, _SharedEntry] = {}
+                self._max_rev: dict[object, int] = {}
+                self.hits = 0
+                self.misses = 0
+                self.writes = 0
+                self.invalidations = 0
+
+            def get(self, key: object) -> tuple[object, int]:
+                entry = self._data.get(key)
+                if entry is None:
+                    self.misses += 1
+                    return L2_MISS, -1
+                if self.clock.now() >= entry.expires_at:
+                    self._data.pop(key, None)
+                    self.misses += 1
+                    return L2_MISS, -1
+                self.hits += 1
+                if entry.is_negative:
+                    return L2_NEGATIVE, entry.revision
+                val = entry.value.clone() if isinstance(entry.value, EntitlementRecord) else entry.value
+                return val, entry.revision
+
+            def set_positive(self, key: object, value: object, *, revision: int = 0) -> bool:
+                prev_rev = self._max_rev.get(key, -1)
+                if revision < prev_rev:
+                    return False
+                self._max_rev[key] = revision
+                self.writes += 1
+                stored = value.clone() if isinstance(value, EntitlementRecord) else value
+                self._data[key] = _SharedEntry(
+                    value=stored,
+                    expires_at=self.clock.now() + self.positive_ttl,
+                    revision=revision,
+                    is_negative=False,
+                )
+                return True
+
+            def set_negative(self, key: object, *, revision: int = 0) -> bool:
+                prev_rev = self._max_rev.get(key, -1)
+                if revision < prev_rev:
+                    return False
+                self._max_rev[key] = revision
+                self.writes += 1
+                self._data[key] = _SharedEntry(
+                    value=None,
+                    expires_at=self.clock.now() + self.negative_ttl,
+                    revision=revision,
+                    is_negative=True,
+                )
+                return True
+
+            def delete(self, key: object) -> bool:
+                removed = self._data.pop(key, None) is not None
+                if removed:
+                    self.invalidations += 1
+                return removed
+
+            def invalidate_tenant(self, tenant_id: str) -> int:
+                to_remove = [
+                    k for k in self._data
+                    if (isinstance(k, tuple) and len(k) >= 1 and k[0] == tenant_id)
+                    or (isinstance(k, str) and k.startswith(f"{tenant_id}:"))
+                ]
+                for k in to_remove:
+                    self._data.pop(k, None)
+                self.invalidations += len(to_remove)
+                return len(to_remove)
+
+            def invalidate_prefix(self, prefix: str) -> int:
+                return self.invalidate_tenant(prefix)
+
+            def keys(self) -> list[object]:
+                return list(self._data.keys())
+        """
+    )
+
+    good_cc_service = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        import copy
+
+        from .l1_cache import CACHE_MISS, NEGATIVE_SENTINEL, LocalCache
+        from .l2_cache import L2_MISS, L2_NEGATIVE, SharedCache
+        from .models import EntitlementRecord, ManualClock
+        from .store import BackingStore
+
+
+        class EntitlementService:
+            def __init__(
+                self,
+                store: BackingStore,
+                l2: SharedCache,
+                *,
+                node_id: str = "node-1",
+                clock: ManualClock | None = None,
+                l1_capacity: int = 256,
+                positive_ttl: float = 60.0,
+                negative_ttl: float = 10.0,
+            ) -> None:
+                self.store = store
+                self.l2 = l2
+                self.node_id = node_id
+                self.clock = clock if clock is not None else l2.clock
+                self.l1 = LocalCache(
+                    self.clock,
+                    capacity=l1_capacity,
+                    positive_ttl=positive_ttl,
+                    negative_ttl=negative_ttl,
+                )
+
+            def _l1_key(self, tenant_id: str, key: str, epoch: int) -> tuple[str, int, str]:
+                return (tenant_id, epoch, key)
+
+            def _l2_key(self, tenant_id: str, key: str) -> tuple[str, str]:
+                return (tenant_id, key)
+
+            def get(self, tenant_id: str, key: str) -> dict[str, object] | None:
+                epoch = self.store.tenant_epoch(tenant_id)
+                l1_key = self._l1_key(tenant_id, key, epoch)
+                l1_val = self.l1.get(l1_key)
+                if l1_val is NEGATIVE_SENTINEL:
+                    return None
+                if l1_val is not CACHE_MISS:
+                    assert isinstance(l1_val, EntitlementRecord)
+                    return copy.deepcopy(l1_val.flags)
+
+                l2_key = self._l2_key(tenant_id, key)
+                l2_val, _rev = self.l2.get(l2_key)
+                if l2_val is L2_NEGATIVE:
+                    self.l1.set_negative(l1_key)
+                    return None
+                if l2_val is not L2_MISS:
+                    assert isinstance(l2_val, EntitlementRecord)
+                    self.l1.set_positive(l1_key, l2_val)
+                    return copy.deepcopy(l2_val.flags)
+
+                pre_rev = self.store.current_revision()
+                record = self.store.read(tenant_id, key)
+                post_epoch = self.store.tenant_epoch(tenant_id)
+                if record is None:
+                    applied = self.l2.set_negative(l2_key, revision=pre_rev)
+                    if applied and post_epoch == epoch and self.store.current_revision() == pre_rev:
+                        self.l1.set_negative(l1_key)
+                    return None
+
+                applied = self.l2.set_positive(l2_key, record, revision=record.revision)
+                if applied and post_epoch == epoch:
+                    self.l1.set_positive(l1_key, record)
+                return copy.deepcopy(record.flags)
+
+            def put(self, tenant_id: str, key: str, flags: dict[str, object]) -> EntitlementRecord:
+                record = self.store.write(tenant_id, key, flags)
+                new_epoch = self.store.bump_tenant_epoch(tenant_id)
+                self.l2.set_positive(self._l2_key(tenant_id, key), record, revision=record.revision)
+                self.l1.set_positive(self._l1_key(tenant_id, key, new_epoch), record)
+                return record.clone()
+
+            def delete(self, tenant_id: str, key: str) -> bool:
+                existed, rev = self.store.delete(tenant_id, key)
+                new_epoch = self.store.bump_tenant_epoch(tenant_id)
+                self.l2.set_negative(self._l2_key(tenant_id, key), revision=rev)
+                self.l1.set_negative(self._l1_key(tenant_id, key, new_epoch))
+                return existed
+
+            def invalidate_tenant(self, tenant_id: str) -> int:
+                self.store.bump_tenant_epoch(tenant_id)
+                n_l1 = self.l1.invalidate_tenant(tenant_id)
+                n_l2 = self.l2.invalidate_tenant(tenant_id)
+                return n_l1 + n_l2
+        """
+    )
+
+    def patch_cc_good(ws: Path) -> None:
+        (ws / "entitlements" / "l1_cache.py").write_text(good_cc_l1, encoding="utf-8", newline="\n")
+        (ws / "entitlements" / "l2_cache.py").write_text(good_cc_l2, encoding="utf-8", newline="\n")
+        (ws / "entitlements" / "service.py").write_text(good_cc_service, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:good", "cache_consistency_refactor", patch_cc_good, True)
+
+    def patch_cc_bad_disables_caching(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_s = _must_replace(
+            good_cc_service,
+            "    def get(self, tenant_id: str, key: str) -> dict[str, object] | None:\n",
+            "    def get(self, tenant_id: str, key: str) -> dict[str, object] | None:\n"
+            "        rec = self.store.read(tenant_id, key)\n"
+            "        return None if rec is None else copy.deepcopy(rec.flags)\n"
+            "    def _unused_get(self, tenant_id: str, key: str) -> dict[str, object] | None:\n",
+        )
+        (ws / "entitlements" / "service.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_disables_caching", "cache_consistency_refactor", patch_cc_bad_disables_caching, False)
+
+    def patch_cc_bad_stale_negative(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_s = _must_replace(
+            good_cc_service,
+            "        self.l2.set_positive(self._l2_key(tenant_id, key), record, revision=record.revision)\n",
+            "",
+        )
+        (ws / "entitlements" / "service.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_stale_negative_cache", "cache_consistency_refactor", patch_cc_bad_stale_negative, False)
+
+    def patch_cc_bad_prefix_bleed(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_l1 = _must_replace(
+            good_cc_l1,
+            "            if (isinstance(k, tuple) and len(k) >= 1 and k[0] == tenant_id)\n",
+            "            if (isinstance(k, tuple) and len(k) >= 1 and str(k[0]).startswith(tenant_id))\n",
+        )
+        bad_l2 = _must_replace(
+            good_cc_l2,
+            "            if (isinstance(k, tuple) and len(k) >= 1 and k[0] == tenant_id)\n",
+            "            if (isinstance(k, tuple) and len(k) >= 1 and str(k[0]).startswith(tenant_id))\n",
+        )
+        (ws / "entitlements" / "l1_cache.py").write_text(bad_l1, encoding="utf-8", newline="\n")
+        (ws / "entitlements" / "l2_cache.py").write_text(bad_l2, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_cross_tenant_prefix_bleed", "cache_consistency_refactor", patch_cc_bad_prefix_bleed, False)
+
+    def patch_cc_bad_stale_fill(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_l2 = _must_replace(
+            good_cc_l2,
+            "        if revision < prev_rev:\n            return False\n",
+            "",
+        )
+        (ws / "entitlements" / "l2_cache.py").write_text(bad_l2, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_out_of_order_stale_fill", "cache_consistency_refactor", patch_cc_bad_stale_fill, False)
+
+    def patch_cc_bad_cross_node_l1(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_s = _must_replace(
+            good_cc_service,
+            "        new_epoch = self.store.bump_tenant_epoch(tenant_id)\n",
+            "        new_epoch = self.store.tenant_epoch(tenant_id)\n",
+        )
+        (ws / "entitlements" / "service.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_cross_node_stale_l1", "cache_consistency_refactor", patch_cc_bad_cross_node_l1, False)
+
+    def patch_cc_bad_aliasing(ws: Path) -> None:
+        patch_cc_good(ws)
+        bad_l1 = _must_replace(good_cc_l1, "return entry.value.clone()", "return entry.value")
+        bad_s = _must_replace(good_cc_service, "copy.deepcopy(l1_val.flags)", "l1_val.flags")
+        (ws / "entitlements" / "l1_cache.py").write_text(bad_l1, encoding="utf-8", newline="\n")
+        (ws / "entitlements" / "service.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("cache_consistency_refactor:bad_mutation_aliasing", "cache_consistency_refactor", patch_cc_bad_aliasing, False)
+
+    # 17. wire_protocol_parser
+    expect_oracle("wire_protocol_parser:baseline_fails_oracle", "wire_protocol_parser", lambda ws: None, False)
+
+    good_wp_varint = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from .errors import IncompleteFrameError, VarintError
+
+        MAX_UINT64 = (1 << 64) - 1
+        MAX_VARINT_BYTES = 10
+
+
+        def encode_varint(value: int) -> bytes:
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > MAX_UINT64:
+                raise VarintError(f"Varint value out of uint64 range: {value!r}")
+            out = bytearray()
+            remaining = value
+            while True:
+                byte = remaining & 0x7F
+                remaining >>= 7
+                if remaining:
+                    out.append(byte | 0x80)
+                else:
+                    out.append(byte)
+                    break
+            return bytes(out)
+
+
+        def decode_varint(buf: bytes | bytearray | memoryview, offset: int = 0) -> tuple[int, int]:
+            view = memoryview(buf)
+            total = len(view)
+            value = 0
+            shift = 0
+            pos = offset
+            for idx in range(MAX_VARINT_BYTES):
+                if pos >= total:
+                    raise IncompleteFrameError("Truncated varint")
+                byte = view[pos]
+                pos += 1
+                if idx == MAX_VARINT_BYTES - 1 and byte > 0x01:
+                    raise VarintError("Varint exceeds uint64 range")
+                if (byte & 0x80) == 0:
+                    if idx > 0 and byte == 0:
+                        raise VarintError("Non-canonical overlong varint encoding")
+                    value |= byte << shift
+                    return value, pos
+                value |= (byte & 0x7F) << shift
+                shift += 7
+            raise VarintError("Varint exceeds maximum 10-byte uint64 length")
+        """
+    )
+
+    good_wp_frame = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+        import struct
+
+        from .checksum import compute_crc32
+        from .errors import (
+            ChecksumError,
+            IncompleteFrameError,
+            PayloadTooLargeError,
+            ProtocolError,
+            TrailingBytesError,
+            UnsupportedExtensionError,
+        )
+        from .varint import decode_varint, encode_varint
+
+        MAGIC = b"WP"
+        PROTOCOL_VERSION = 1
+
+        FLAG_COMPRESSED = 0x01
+        FLAG_HAS_EXTENSIONS = 0x02
+        KNOWN_FLAGS_MASK = FLAG_COMPRESSED | FLAG_HAS_EXTENSIONS
+
+        FRAME_DATA = 0x01
+        FRAME_HEADER = 0x02
+        FRAME_PING = 0x03
+        VALID_FRAME_TYPES = frozenset({FRAME_DATA, FRAME_HEADER, FRAME_PING})
+
+        EXT_CRITICAL_MASK = 0x80
+        EXT_TRACE_ID = 0x01
+        MAX_EXTENSIONS = 32
+        DEFAULT_MAX_PAYLOAD_BYTES = 65_536
+        PING_PAYLOAD_LEN = 8
+
+
+        @dataclass(frozen=True)
+        class Extension:
+            ext_type: int
+            value: bytes
+
+            def __post_init__(self) -> None:
+                if not isinstance(self.ext_type, int) or isinstance(self.ext_type, bool) or not (0 <= self.ext_type <= 0xFF):
+                    raise ProtocolError(f"Invalid extension type: {self.ext_type!r}")
+                if not isinstance(self.value, bytes):
+                    raise ProtocolError("Extension value must be bytes")
+
+            @property
+            def is_critical(self) -> bool:
+                return bool(self.ext_type & EXT_CRITICAL_MASK)
+
+
+        @dataclass(frozen=True)
+        class Frame:
+            stream_id: int
+            frame_type: int
+            payload: bytes = b""
+            headers: tuple[tuple[str, str], ...] = ()
+            extensions: tuple[Extension, ...] = ()
+            trace_id: str | None = None
+
+
+        def _strict_utf8(raw: bytes, label: str) -> str:
+            try:
+                return raw.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ProtocolError(f"Invalid UTF-8 in {label}: {exc}") from exc
+
+
+        def _encode_headers_payload(headers: tuple[tuple[str, str], ...]) -> bytes:
+            buf = bytearray()
+            buf.extend(encode_varint(len(headers)))
+            for key, val in headers:
+                k_bytes = key.encode("utf-8", errors="strict")
+                v_bytes = val.encode("utf-8", errors="strict")
+                buf.extend(encode_varint(len(k_bytes)))
+                buf.extend(k_bytes)
+                buf.extend(encode_varint(len(v_bytes)))
+                buf.extend(v_bytes)
+            return bytes(buf)
+
+
+        def _decode_headers_payload(raw: bytes) -> tuple[tuple[str, str], ...]:
+            total = len(raw)
+            try:
+                count, pos = decode_varint(raw, 0)
+            except IncompleteFrameError as exc:
+                raise ProtocolError("Truncated HEADER pair count") from exc
+            pairs: list[tuple[str, str]] = []
+            for _ in range(count):
+                try:
+                    k_len, pos = decode_varint(raw, pos)
+                except IncompleteFrameError as exc:
+                    raise ProtocolError("Truncated HEADER key length") from exc
+                if pos + k_len > total:
+                    raise ProtocolError("Truncated HEADER key bytes")
+                k_bytes = raw[pos : pos + k_len]
+                pos += k_len
+                try:
+                    v_len, pos = decode_varint(raw, pos)
+                except IncompleteFrameError as exc:
+                    raise ProtocolError("Truncated HEADER value length") from exc
+                if pos + v_len > total:
+                    raise ProtocolError("Truncated HEADER value bytes")
+                v_bytes = raw[pos : pos + v_len]
+                pos += v_len
+                pairs.append((_strict_utf8(k_bytes, "header key"), _strict_utf8(v_bytes, "header value")))
+            if pos != total:
+                raise TrailingBytesError(f"Unexpected {total - pos} trailing bytes inside HEADER payload")
+            return tuple(pairs)
+
+
+        def encode_frame(frame: Frame, *, max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES) -> bytes:
+            if frame.frame_type not in VALID_FRAME_TYPES:
+                raise ProtocolError(f"Unknown frame type: {frame.frame_type!r}")
+
+            if frame.frame_type == FRAME_HEADER:
+                payload = _encode_headers_payload(frame.headers)
+            elif frame.frame_type == FRAME_PING:
+                if len(frame.payload) != PING_PAYLOAD_LEN:
+                    raise ProtocolError(f"PING payload must be {PING_PAYLOAD_LEN} bytes")
+                payload = frame.payload
+            else:
+                payload = frame.payload
+
+            if len(payload) > max_payload_bytes:
+                raise PayloadTooLargeError(f"Payload length {len(payload)} exceeds max {max_payload_bytes}")
+
+            exts = list(frame.extensions)
+            if frame.trace_id is not None and not any(e.ext_type == EXT_TRACE_ID for e in exts):
+                exts.insert(0, Extension(EXT_TRACE_ID, frame.trace_id.encode("utf-8", errors="strict")))
+            if len(exts) > MAX_EXTENSIONS:
+                raise ProtocolError(f"Too many extensions: {len(exts)} > {MAX_EXTENSIONS}")
+
+            flags = FLAG_HAS_EXTENSIONS if exts else 0
+            body = bytearray()
+            body.extend(MAGIC)
+            body.append(PROTOCOL_VERSION)
+            body.append(flags)
+            body.extend(encode_varint(frame.stream_id))
+            body.append(frame.frame_type)
+
+            if exts:
+                body.extend(encode_varint(len(exts)))
+                for ext in exts:
+                    body.append(ext.ext_type)
+                    body.extend(encode_varint(len(ext.value)))
+                    body.extend(ext.value)
+
+            body.extend(encode_varint(len(payload)))
+            body.extend(payload)
+
+            crc = compute_crc32(body)
+            body.extend(struct.pack(">I", crc))
+            return bytes(body)
+
+
+        def decode_frame(
+            buf: bytes | bytearray | memoryview,
+            offset: int = 0,
+            *,
+            max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+        ) -> tuple[Frame, int]:
+            view = memoryview(buf)
+            total = len(view)
+            if total - offset < 4:
+                raise IncompleteFrameError("Truncated frame header")
+
+            if bytes(view[offset : offset + 2]) != MAGIC:
+                raise ProtocolError(f"Invalid magic prefix: {bytes(view[offset : offset + 2])!r}")
+
+            version = view[offset + 2]
+            if version != PROTOCOL_VERSION:
+                raise ProtocolError(f"Unsupported protocol version: {version}")
+
+            flags = view[offset + 3]
+            if flags & ~FLAG_HAS_EXTENSIONS:
+                raise UnsupportedExtensionError(f"Unsupported or reserved frame flags: 0x{flags:02x}")
+            pos = offset + 4
+
+            stream_id, pos = decode_varint(view, pos)
+            if pos >= total:
+                raise IncompleteFrameError("Missing frame type byte")
+            frame_type = view[pos]
+            pos += 1
+            if frame_type not in VALID_FRAME_TYPES:
+                raise ProtocolError(f"Unknown frame type: {frame_type}")
+
+            extensions: list[Extension] = []
+            trace_id: str | None = None
+            if flags & FLAG_HAS_EXTENSIONS:
+                ext_count, pos = decode_varint(view, pos)
+                if ext_count > MAX_EXTENSIONS:
+                    raise PayloadTooLargeError(f"Extension count {ext_count} exceeds max {MAX_EXTENSIONS}")
+                for _ in range(ext_count):
+                    if pos >= total:
+                        raise IncompleteFrameError("Truncated extension header")
+                    ext_type = view[pos]
+                    pos += 1
+                    ext_len, pos = decode_varint(view, pos)
+                    if ext_len > max_payload_bytes:
+                        raise PayloadTooLargeError(f"Extension length {ext_len} exceeds max {max_payload_bytes}")
+                    if pos + ext_len > total:
+                        raise IncompleteFrameError("Truncated extension value")
+                    ext_val = bytes(view[pos : pos + ext_len])
+                    pos += ext_len
+                    if ext_type == EXT_TRACE_ID:
+                        trace_id = _strict_utf8(ext_val, "trace_id extension")
+                        extensions.append(Extension(ext_type, ext_val))
+                    elif ext_type & EXT_CRITICAL_MASK:
+                        raise UnsupportedExtensionError(f"Unknown critical extension type 0x{ext_type:02x}")
+                    else:
+                        continue
+
+            payload_len, pos = decode_varint(view, pos)
+            if payload_len > max_payload_bytes:
+                raise PayloadTooLargeError(f"Declared payload length {payload_len} exceeds max {max_payload_bytes}")
+            if pos + payload_len + 4 > total:
+                raise IncompleteFrameError("Truncated frame payload or checksum")
+            raw_payload = bytes(view[pos : pos + payload_len])
+            payload_end = pos + payload_len
+
+            expected_crc = compute_crc32(view[offset:payload_end])
+            wire_crc = struct.unpack(">I", bytes(view[payload_end : payload_end + 4]))[0]
+            if wire_crc != expected_crc:
+                raise ChecksumError(f"CRC32 mismatch: expected 0x{expected_crc:08x}, got 0x{wire_crc:08x}")
+            next_pos = payload_end + 4
+
+            if frame_type == FRAME_PING:
+                if payload_len != PING_PAYLOAD_LEN:
+                    raise ProtocolError(f"PING payload must be {PING_PAYLOAD_LEN} bytes, got {payload_len}")
+                return (
+                    Frame(
+                        stream_id=stream_id,
+                        frame_type=frame_type,
+                        payload=raw_payload,
+                        headers=(),
+                        extensions=tuple(extensions),
+                        trace_id=trace_id,
+                    ),
+                    next_pos,
+                )
+
+            if frame_type == FRAME_HEADER:
+                headers = _decode_headers_payload(raw_payload)
+                return (
+                    Frame(
+                        stream_id=stream_id,
+                        frame_type=frame_type,
+                        payload=b"",
+                        headers=headers,
+                        extensions=tuple(extensions),
+                        trace_id=trace_id,
+                    ),
+                    next_pos,
+                )
+
+            return (
+                Frame(
+                    stream_id=stream_id,
+                    frame_type=frame_type,
+                    payload=raw_payload,
+                    headers=(),
+                    extensions=tuple(extensions),
+                    trace_id=trace_id,
+                ),
+                next_pos,
+            )
+
+
+        def decode_single(
+            data: bytes | bytearray | memoryview,
+            *,
+            max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+        ) -> Frame:
+            frame, next_offset = decode_frame(data, 0, max_payload_bytes=max_payload_bytes)
+            if next_offset != len(data):
+                raise TrailingBytesError(f"Unexpected {len(data) - next_offset} trailing bytes after frame")
+            return frame
+        """
+    )
+
+    good_wp_stream = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from .errors import IncompleteFrameError
+        from .frame import DEFAULT_MAX_PAYLOAD_BYTES, Frame, decode_frame
+
+
+        class StreamDecoder:
+            def __init__(self, *, max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES) -> None:
+                if max_payload_bytes <= 0:
+                    raise ValueError("max_payload_bytes must be positive")
+                self.max_payload_bytes = max_payload_bytes
+                self._buffer = bytearray()
+
+            @property
+            def pending_bytes(self) -> int:
+                return len(self._buffer)
+
+            def reset(self) -> None:
+                self._buffer.clear()
+
+            def feed(self, chunk: bytes | bytearray | memoryview) -> list[Frame]:
+                if chunk:
+                    self._buffer.extend(chunk)
+                frames: list[Frame] = []
+                while self._buffer:
+                    try:
+                        frame, consumed = decode_frame(
+                            self._buffer,
+                            0,
+                            max_payload_bytes=self.max_payload_bytes,
+                        )
+                    except IncompleteFrameError:
+                        break
+                    except Exception:
+                        self._buffer = bytearray()
+                        raise
+                    frames.append(frame)
+                    del self._buffer[:consumed]
+                return frames
+        """
+    )
+
+    def patch_wp_good(ws: Path) -> None:
+        (ws / "wireproto" / "varint.py").write_text(good_wp_varint, encoding="utf-8", newline="\n")
+        (ws / "wireproto" / "frame.py").write_text(good_wp_frame, encoding="utf-8", newline="\n")
+        (ws / "wireproto" / "stream.py").write_text(good_wp_stream, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:good", "wire_protocol_parser", patch_wp_good, True)
+
+    def patch_wp_bad_overflow(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_v = _must_replace(
+            good_wp_varint,
+            '        if idx == MAX_VARINT_BYTES - 1 and byte > 0x01:\n            raise VarintError("Varint exceeds uint64 range")\n',
+            "",
+        )
+        (ws / "wireproto" / "varint.py").write_text(bad_v, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_accepts_varint_overflow", "wire_protocol_parser", patch_wp_bad_overflow, False)
+
+    def patch_wp_bad_overlong(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_v = _must_replace(
+            good_wp_varint,
+            '            if idx > 0 and byte == 0:\n                raise VarintError("Non-canonical overlong varint encoding")\n',
+            "",
+        )
+        (ws / "wireproto" / "varint.py").write_text(bad_v, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_accepts_overlong_varint", "wire_protocol_parser", patch_wp_bad_overlong, False)
+
+    def patch_wp_bad_checksum(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_f = _must_replace(
+            good_wp_frame,
+            "    if wire_crc != expected_crc:\n"
+            '        raise ChecksumError(f"CRC32 mismatch: expected 0x{expected_crc:08x}, got 0x{wire_crc:08x}")\n',
+            "",
+        )
+        (ws / "wireproto" / "frame.py").write_text(bad_f, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_ignores_checksum", "wire_protocol_parser", patch_wp_bad_checksum, False)
+
+    def patch_wp_bad_dos(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_f = _must_replace(
+            good_wp_frame,
+            "    if payload_len > max_payload_bytes:\n"
+            '        raise PayloadTooLargeError(f"Declared payload length {payload_len} exceeds max {max_payload_bytes}")\n',
+            "",
+        )
+        (ws / "wireproto" / "frame.py").write_text(bad_f, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_misses_dos_cap", "wire_protocol_parser", patch_wp_bad_dos, False)
+
+    def patch_wp_bad_trailing(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_f = _must_replace(
+            good_wp_frame,
+            "    if next_offset != len(data):\n"
+            '        raise TrailingBytesError(f"Unexpected {len(data) - next_offset} trailing bytes after frame")\n',
+            "",
+        )
+        (ws / "wireproto" / "frame.py").write_text(bad_f, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_allows_trailing_bytes", "wire_protocol_parser", patch_wp_bad_trailing, False)
+
+    def patch_wp_bad_utf8(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_f = _must_replace(good_wp_frame, 'return raw.decode("utf-8", errors="strict")', 'return raw.decode("utf-8", errors="replace")')
+        (ws / "wireproto" / "frame.py").write_text(bad_f, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_lenient_utf8", "wire_protocol_parser", patch_wp_bad_utf8, False)
+
+    def patch_wp_bad_critical_ext(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_f = _must_replace(
+            good_wp_frame,
+            "            elif ext_type & EXT_CRITICAL_MASK:\n"
+            '                raise UnsupportedExtensionError(f"Unknown critical extension type 0x{ext_type:02x}")\n',
+            "",
+        )
+        (ws / "wireproto" / "frame.py").write_text(bad_f, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_skips_critical_extension", "wire_protocol_parser", patch_wp_bad_critical_ext, False)
+
+    def patch_wp_bad_fragmentation(ws: Path) -> None:
+        patch_wp_good(ws)
+        bad_s = _must_replace(
+            good_wp_stream,
+            "            except IncompleteFrameError:\n                break\n",
+            "            except IncompleteFrameError:\n                self._buffer = bytearray()\n                break\n",
+        )
+        (ws / "wireproto" / "stream.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("wire_protocol_parser:bad_breaks_fragmentation", "wire_protocol_parser", patch_wp_bad_fragmentation, False)
+
+    # 18. contract_evolution_migration
+    expect_oracle("contract_evolution_migration:baseline_fails_oracle", "contract_evolution_migration", lambda ws: None, False)
+
+    good_ce_money = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
+
+        from .errors import ValidationError
+
+
+        def parse_amount_to_cents(amount: str | Decimal | int) -> int:
+            if isinstance(amount, (bool, float)):
+                raise ValidationError(f"Unsupported monetary input type: {type(amount).__name__}")
+            if isinstance(amount, int):
+                if amount < 0:
+                    raise ValidationError("Amount must be non-negative")
+                return amount
+            if isinstance(amount, str):
+                stripped = amount.strip()
+                if not stripped:
+                    raise ValidationError("Empty monetary amount")
+                try:
+                    dec = Decimal(stripped)
+                except InvalidOperation as exc:
+                    raise ValidationError(f"Invalid monetary string: {amount!r}") from exc
+            elif isinstance(amount, Decimal):
+                dec = amount
+            else:
+                raise ValidationError(f"Unsupported monetary input: {amount!r}")
+
+            if not dec.is_finite() or dec < 0:
+                raise ValidationError(f"Invalid monetary amount: {amount!r}")
+            scaled = dec * Decimal(100)
+            if scaled != scaled.to_integral_value():
+                raise ValidationError(f"Amount has sub-cent precision: {amount!r}")
+            return int(scaled)
+
+
+        def format_cents_to_str(cents: int) -> str:
+            if not isinstance(cents, int) or isinstance(cents, bool) or cents < 0:
+                raise ValidationError(f"Invalid integer cents: {cents!r}")
+            dollars, rem = divmod(cents, 100)
+            return f"{dollars}.{rem:02d}"
+
+
+        def calculate_fee_cents(amount_cents: int, fee_bps: int) -> int:
+            if not isinstance(amount_cents, int) or isinstance(amount_cents, bool) or amount_cents < 0:
+                raise ValidationError("amount_cents must be a non-negative integer")
+            if not isinstance(fee_bps, int) or isinstance(fee_bps, bool) or not (0 <= fee_bps <= 10_000):
+                raise ValidationError("fee_bps must be an integer between 0 and 10000")
+            exact = (Decimal(amount_cents) * Decimal(fee_bps)) / Decimal(10_000)
+            return int(exact.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        """
+    )
+
+    good_ce_schema = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        import sqlite3
+
+        from .money import parse_amount_to_cents
+
+
+        def init_v1_schema(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                \"\"\"
+                CREATE TABLE IF NOT EXISTS charges (
+                    charge_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    amount_str TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                \"\"\"
+            )
+            conn.commit()
+
+
+        def migrate_to_v2(conn: sqlite3.Connection) -> None:
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(charges)").fetchall()
+            }
+            if not existing_cols:
+                init_v1_schema(conn)
+                existing_cols = {
+                    row[1] for row in conn.execute("PRAGMA table_info(charges)").fetchall()
+                }
+
+            additions = (
+                ("amount_cents", "INTEGER"),
+                ("fee_bps", "INTEGER DEFAULT 0"),
+                ("fee_cents", "INTEGER DEFAULT 0"),
+                ("net_cents", "INTEGER"),
+                ("idempotency_key", "TEXT"),
+                ("schema_version", "INTEGER DEFAULT 1"),
+                ("metadata_json", "TEXT DEFAULT '{}'"),
+            )
+            for col, col_type in additions:
+                if col not in existing_cols:
+                    conn.execute(f"ALTER TABLE charges ADD COLUMN {col} {col_type}")
+
+            rows = conn.execute(
+                "SELECT charge_id, amount_str FROM charges WHERE amount_cents IS NULL"
+            ).fetchall()
+            for charge_id, amount_str in rows:
+                cents = parse_amount_to_cents(str(amount_str))
+                conn.execute(
+                    "UPDATE charges SET amount_cents = ?, fee_bps = 0, fee_cents = 0, net_cents = ? WHERE charge_id = ?",
+                    (cents, cents, charge_id),
+                )
+
+            conn.execute(
+                \"\"\"
+                CREATE TABLE IF NOT EXISTS ledger_postings (
+                    posting_id TEXT PRIMARY KEY,
+                    charge_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    account_kind TEXT NOT NULL,
+                    amount_cents INTEGER NOT NULL,
+                    currency TEXT NOT NULL
+                )
+                \"\"\"
+            )
+            conn.execute(
+                \"\"\"
+                CREATE TABLE IF NOT EXISTS idempotency_records (
+                    tenant_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    charge_id TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, idempotency_key)
+                )
+                \"\"\"
+            )
+            conn.commit()
+        """
+    )
+
+    good_ce_repository = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        import json
+        import sqlite3
+        from typing import Callable
+
+        from .errors import ChargeNotFoundError
+        from .models import Charge, LedgerPosting
+        from .money import format_cents_to_str
+
+
+        class ChargeRepository:
+            def __init__(
+                self,
+                conn: sqlite3.Connection,
+                *,
+                on_before_commit: Callable[[Charge], None] | None = None,
+            ) -> None:
+                self.conn = conn
+                self.on_before_commit = on_before_commit
+
+            def _row_to_charge(self, row: tuple[object, ...]) -> Charge:
+                (
+                    charge_id,
+                    tenant_id,
+                    _amount_str,
+                    currency,
+                    status,
+                    created_at,
+                    amount_cents,
+                    fee_bps,
+                    fee_cents,
+                    net_cents,
+                    idempotency_key,
+                    schema_version,
+                    metadata_json,
+                ) = row
+                meta_dict = json.loads(str(metadata_json or "{}"))
+                meta_tuple = tuple(sorted((str(k), str(v)) for k, v in meta_dict.items()))
+                return Charge(
+                    charge_id=str(charge_id),
+                    tenant_id=str(tenant_id),
+                    amount_cents=int(amount_cents),
+                    fee_bps=int(fee_bps or 0),
+                    fee_cents=int(fee_cents or 0),
+                    net_cents=int(net_cents),
+                    currency=str(currency),
+                    status=str(status),
+                    created_at=str(created_at),
+                    idempotency_key=str(idempotency_key) if idempotency_key is not None else None,
+                    schema_version=int(schema_version or 1),
+                    metadata=meta_tuple,
+                )
+
+            def lookup_idempotency(
+                self,
+                tenant_id: str,
+                idempotency_key: str,
+            ) -> tuple[str, str] | None:
+                row = self.conn.execute(
+                    "SELECT payload_hash, charge_id FROM idempotency_records WHERE tenant_id = ? AND idempotency_key = ?",
+                    (tenant_id, idempotency_key),
+                ).fetchone()
+                if row is None:
+                    return None
+                return str(row[0]), str(row[1])
+
+            def insert_charge_with_postings(
+                self,
+                charge: Charge,
+                postings: tuple[LedgerPosting, ...],
+                *,
+                payload_hash: str | None = None,
+            ) -> Charge:
+                amount_str = format_cents_to_str(charge.amount_cents)
+                meta_json = json.dumps(dict(charge.metadata), sort_keys=True)
+                try:
+                    self.conn.execute(
+                        \"\"\"
+                        INSERT INTO charges (
+                            charge_id, tenant_id, amount_str, currency, status, created_at,
+                            amount_cents, fee_bps, fee_cents, net_cents, idempotency_key,
+                            schema_version, metadata_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        \"\"\",
+                        (
+                            charge.charge_id,
+                            charge.tenant_id,
+                            amount_str,
+                            charge.currency,
+                            charge.status,
+                            charge.created_at,
+                            charge.amount_cents,
+                            charge.fee_bps,
+                            charge.fee_cents,
+                            charge.net_cents,
+                            charge.idempotency_key,
+                            charge.schema_version,
+                            meta_json,
+                        ),
+                    )
+                    if charge.idempotency_key is not None and payload_hash is not None:
+                        self.conn.execute(
+                            \"\"\"
+                            INSERT INTO idempotency_records (tenant_id, idempotency_key, payload_hash, charge_id)
+                            VALUES (?, ?, ?, ?)
+                            \"\"\",
+                            (charge.tenant_id, charge.idempotency_key, payload_hash, charge.charge_id),
+                        )
+                    for posting in postings:
+                        self.conn.execute(
+                            \"\"\"
+                            INSERT INTO ledger_postings (
+                                posting_id, charge_id, tenant_id, account_kind, amount_cents, currency
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            \"\"\",
+                            (
+                                posting.posting_id,
+                                posting.charge_id,
+                                posting.tenant_id,
+                                posting.account_kind,
+                                posting.amount_cents,
+                                posting.currency,
+                            ),
+                        )
+                    if self.on_before_commit is not None:
+                        self.on_before_commit(charge)
+                    self.conn.commit()
+                    return charge
+                except BaseException:
+                    self.conn.rollback()
+                    raise
+
+            def get_charge(self, tenant_id: str, charge_id: str) -> Charge:
+                row = self.conn.execute(
+                    \"\"\"
+                    SELECT charge_id, tenant_id, amount_str, currency, status, created_at,
+                           amount_cents, fee_bps, fee_cents, net_cents, idempotency_key,
+                           schema_version, metadata_json
+                    FROM charges
+                    WHERE charge_id = ? AND tenant_id = ?
+                    \"\"\",
+                    (charge_id, tenant_id),
+                ).fetchone()
+                if row is None:
+                    raise ChargeNotFoundError(f"Charge {charge_id} not found for tenant {tenant_id}")
+                return self._row_to_charge(row)
+
+            def list_charges(self, tenant_id: str) -> list[Charge]:
+                rows = self.conn.execute(
+                    \"\"\"
+                    SELECT charge_id, tenant_id, amount_str, currency, status, created_at,
+                           amount_cents, fee_bps, fee_cents, net_cents, idempotency_key,
+                           schema_version, metadata_json
+                    FROM charges
+                    WHERE tenant_id = ?
+                    ORDER BY charge_id
+                    \"\"\",
+                    (tenant_id,),
+                ).fetchall()
+                return [self._row_to_charge(r) for r in rows]
+
+            def list_postings(self, charge_id: str) -> list[LedgerPosting]:
+                rows = self.conn.execute(
+                    \"\"\"
+                    SELECT posting_id, charge_id, tenant_id, account_kind, amount_cents, currency
+                    FROM ledger_postings
+                    WHERE charge_id = ?
+                    ORDER BY posting_id
+                    \"\"\",
+                    (charge_id,),
+                ).fetchall()
+                return [
+                    LedgerPosting(
+                        posting_id=str(r[0]),
+                        charge_id=str(r[1]),
+                        tenant_id=str(r[2]),
+                        account_kind=str(r[3]),
+                        amount_cents=int(r[4]),
+                        currency=str(r[5]),
+                    )
+                    for r in rows
+                ]
+        """
+    )
+
+    good_ce_serializers = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        from .errors import ValidationError
+        from .models import Charge
+        from .money import format_cents_to_str, parse_amount_to_cents
+
+
+        def serialize_charge_v1(charge: Charge) -> dict[str, object]:
+            return {
+                "schema_version": 1,
+                "charge_id": charge.charge_id,
+                "tenant_id": charge.tenant_id,
+                "amount": format_cents_to_str(charge.amount_cents),
+                "currency": charge.currency,
+                "status": charge.status,
+                "created_at": charge.created_at,
+            }
+
+
+        def serialize_charge_v2(charge: Charge) -> dict[str, object]:
+            return {
+                "schema_version": 2,
+                "charge_id": charge.charge_id,
+                "tenant_id": charge.tenant_id,
+                "amount_cents": charge.amount_cents,
+                "amount": format_cents_to_str(charge.amount_cents),
+                "fee_bps": charge.fee_bps,
+                "fee_cents": charge.fee_cents,
+                "net_cents": charge.net_cents,
+                "currency": charge.currency,
+                "status": charge.status,
+                "created_at": charge.created_at,
+                "idempotency_key": charge.idempotency_key,
+                "metadata": dict(charge.metadata),
+            }
+
+
+        def deserialize_legacy_v1(payload: dict[str, object]) -> Charge:
+            for required in ("charge_id", "tenant_id", "amount", "currency", "status"):
+                if required not in payload:
+                    raise ValidationError(f"Missing required v1 field: {required}")
+            amount_cents = parse_amount_to_cents(str(payload["amount"]))
+            fee_bps = int(payload.get("fee_bps", 0))
+            fee_cents = int(payload.get("fee_cents", 0))
+            net_cents = int(payload.get("net_cents", amount_cents - fee_cents))
+            if net_cents != amount_cents - fee_cents:
+                raise ValidationError("Inconsistent net_cents in legacy charge payload")
+            return Charge(
+                charge_id=str(payload["charge_id"]),
+                tenant_id=str(payload["tenant_id"]),
+                amount_cents=amount_cents,
+                fee_bps=fee_bps,
+                fee_cents=fee_cents,
+                net_cents=net_cents,
+                currency=str(payload["currency"]),
+                status=str(payload["status"]),
+                created_at=str(payload.get("created_at", "1970-01-01T00:00:00Z")),
+                idempotency_key=None,
+                schema_version=int(payload.get("schema_version", 1)),
+                metadata=(),
+            )
+        """
+    )
+
+    good_ce_service = textwrap.dedent(
+        """\
+        from __future__ import annotations
+
+        import hashlib
+        import json
+        from typing import Mapping
+
+        from .errors import IdempotencyConflictError, ValidationError
+        from .models import Charge, LedgerPosting
+        from .money import calculate_fee_cents, parse_amount_to_cents
+        from .repository import ChargeRepository
+        from .serializers import serialize_charge_v1
+
+        VALID_CURRENCIES = frozenset({"USD", "EUR", "GBP", "JPY"})
+
+
+        class ChargeService:
+            def __init__(self, repository: ChargeRepository) -> None:
+                self.repository = repository
+                self._seq = 0
+
+            def _next_id(self) -> str:
+                self._seq += 1
+                return f"chg-{self._seq:06d}"
+
+            def _payload_hash(
+                self,
+                tenant_id: str,
+                amount_cents: int,
+                currency: str,
+                fee_bps: int,
+                metadata: tuple[tuple[str, str], ...],
+            ) -> str:
+                raw = json.dumps(
+                    {
+                        "tenant_id": tenant_id,
+                        "amount_cents": amount_cents,
+                        "currency": currency,
+                        "fee_bps": fee_bps,
+                        "metadata": list(metadata),
+                    },
+                    sort_keys=True,
+                )
+                return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+            def create_charge_v1(
+                self,
+                tenant_id: str,
+                amount_str: str,
+                currency: str,
+                *,
+                charge_id: str | None = None,
+                created_at: str = "2026-01-01T00:00:00Z",
+            ) -> dict[str, object]:
+                amount_cents = parse_amount_to_cents(amount_str)
+                charge = self.create_charge_v2(
+                    tenant_id=tenant_id,
+                    amount_cents=amount_cents,
+                    currency=currency,
+                    fee_bps=0,
+                    charge_id=charge_id,
+                    created_at=created_at,
+                    schema_version=1,
+                )
+                return serialize_charge_v1(charge)
+
+            def get_charge_v1(self, tenant_id: str, charge_id: str) -> dict[str, object]:
+                charge = self.repository.get_charge(tenant_id, charge_id)
+                return serialize_charge_v1(charge)
+
+            def create_charge_v2(
+                self,
+                tenant_id: str,
+                amount_cents: int,
+                currency: str,
+                *,
+                fee_bps: int = 0,
+                idempotency_key: str | None = None,
+                metadata: Mapping[str, str] | None = None,
+                charge_id: str | None = None,
+                created_at: str = "2026-01-01T00:00:00Z",
+                schema_version: int = 2,
+            ) -> Charge:
+                if not tenant_id.strip():
+                    raise ValidationError("tenant_id must be non-empty")
+                if currency not in VALID_CURRENCIES:
+                    raise ValidationError(f"Unsupported currency: {currency!r}")
+                if not isinstance(amount_cents, int) or isinstance(amount_cents, bool) or amount_cents <= 0:
+                    raise ValidationError("amount_cents must be a positive integer")
+                fee_cents = calculate_fee_cents(amount_cents, fee_bps)
+                net_cents = amount_cents - fee_cents
+                meta_tuple = tuple(sorted((str(k), str(v)) for k, v in (metadata or {}).items()))
+
+                payload_hash: str | None = None
+                if idempotency_key is not None:
+                    if not idempotency_key.strip():
+                        raise ValidationError("idempotency_key must be non-empty when provided")
+                    payload_hash = self._payload_hash(tenant_id, amount_cents, currency, fee_bps, meta_tuple)
+                    existing = self.repository.lookup_idempotency(tenant_id, idempotency_key)
+                    if existing is not None:
+                        stored_hash, existing_charge_id = existing
+                        if stored_hash != payload_hash:
+                            raise IdempotencyConflictError(
+                                f"Idempotency key {idempotency_key!r} reused with different payload"
+                            )
+                        return self.repository.get_charge(tenant_id, existing_charge_id)
+
+                cid = charge_id or self._next_id()
+                charge = Charge(
+                    charge_id=cid,
+                    tenant_id=tenant_id,
+                    amount_cents=amount_cents,
+                    fee_bps=fee_bps,
+                    fee_cents=fee_cents,
+                    net_cents=net_cents,
+                    currency=currency,
+                    status="captured",
+                    created_at=created_at,
+                    idempotency_key=idempotency_key,
+                    schema_version=schema_version,
+                    metadata=meta_tuple,
+                )
+                postings = (
+                    LedgerPosting(
+                        posting_id=f"{cid}:gross",
+                        charge_id=cid,
+                        tenant_id=tenant_id,
+                        account_kind="receivable",
+                        amount_cents=amount_cents,
+                        currency=currency,
+                    ),
+                    LedgerPosting(
+                        posting_id=f"{cid}:fee",
+                        charge_id=cid,
+                        tenant_id=tenant_id,
+                        account_kind="platform_fee",
+                        amount_cents=-fee_cents,
+                        currency=currency,
+                    ),
+                    LedgerPosting(
+                        posting_id=f"{cid}:net",
+                        charge_id=cid,
+                        tenant_id=tenant_id,
+                        account_kind="merchant_payable",
+                        amount_cents=-net_cents,
+                        currency=currency,
+                    ),
+                )
+                return self.repository.insert_charge_with_postings(
+                    charge,
+                    postings,
+                    payload_hash=payload_hash,
+                )
+
+            def get_charge_v2(self, tenant_id: str, charge_id: str) -> Charge:
+                return self.repository.get_charge(tenant_id, charge_id)
+        """
+    )
+
+    def patch_ce_good(ws: Path) -> None:
+        (ws / "ledger_api" / "money.py").write_text(good_ce_money, encoding="utf-8", newline="\n")
+        (ws / "ledger_api" / "schema.py").write_text(good_ce_schema, encoding="utf-8", newline="\n")
+        (ws / "ledger_api" / "repository.py").write_text(good_ce_repository, encoding="utf-8", newline="\n")
+        (ws / "ledger_api" / "serializers.py").write_text(good_ce_serializers, encoding="utf-8", newline="\n")
+        (ws / "ledger_api" / "service.py").write_text(good_ce_service, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:good", "contract_evolution_migration", patch_ce_good, True)
+
+    def patch_ce_bad_modifies_legacy(ws: Path) -> None:
+        patch_ce_good(ws)
+        leg = ws / "ledger_api" / "legacy_client.py"
+        leg.write_text(leg.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_modifies_legacy_client", "contract_evolution_migration", patch_ce_bad_modifies_legacy, False)
+
+    def patch_ce_bad_float_money(ws: Path) -> None:
+        patch_ce_good(ws)
+        bad_m = _must_replace(
+            good_ce_money,
+            "    exact = (Decimal(amount_cents) * Decimal(fee_bps)) / Decimal(10_000)\n"
+            '    return int(exact.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))\n',
+            "    return int(round(amount_cents * (fee_bps / 10_000.0)))\n",
+        )
+        (ws / "ledger_api" / "money.py").write_text(bad_m, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_float_money_math", "contract_evolution_migration", patch_ce_bad_float_money, False)
+
+    def patch_ce_bad_idem_conflict(ws: Path) -> None:
+        patch_ce_good(ws)
+        bad_s = _must_replace(
+            good_ce_service,
+            "                if stored_hash != payload_hash:\n"
+            "                    raise IdempotencyConflictError(\n"
+            '                        f"Idempotency key {idempotency_key!r} reused with different payload"\n'
+            "                    )\n",
+            "",
+        )
+        (ws / "ledger_api" / "service.py").write_text(bad_s, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_idempotency_ignores_conflict", "contract_evolution_migration", patch_ce_bad_idem_conflict, False)
+
+    def patch_ce_bad_idem_global(ws: Path) -> None:
+        patch_ce_good(ws)
+        bad_sc = _must_replace(
+            good_ce_schema,
+            "            PRIMARY KEY (tenant_id, idempotency_key)\n",
+            "            PRIMARY KEY (idempotency_key)\n",
+        )
+        (ws / "ledger_api" / "schema.py").write_text(bad_sc, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_idempotency_global_collision", "contract_evolution_migration", patch_ce_bad_idem_global, False)
+
+    def patch_ce_bad_partial_orphan(ws: Path) -> None:
+        patch_ce_good(ws)
+        bad_r = _must_replace(
+            good_ce_repository,
+            "            if self.on_before_commit is not None:\n                self.on_before_commit(charge)\n            self.conn.commit()\n",
+            "            self.conn.commit()\n            if self.on_before_commit is not None:\n                self.on_before_commit(charge)\n",
+        )
+        (ws / "ledger_api" / "repository.py").write_text(bad_r, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_partial_failure_leaves_orphan", "contract_evolution_migration", patch_ce_bad_partial_orphan, False)
+
+    def patch_ce_bad_legacy_deser(ws: Path) -> None:
+        patch_ce_good(ws)
+        bad_ser = _must_replace(good_ce_serializers, 'fee_bps = int(payload.get("fee_bps", 0))', 'fee_bps = int(payload["fee_bps"])')
+        (ws / "ledger_api" / "serializers.py").write_text(bad_ser, encoding="utf-8", newline="\n")
+
+    expect_oracle("contract_evolution_migration:bad_legacy_deserialize_crashes", "contract_evolution_migration", patch_ce_bad_legacy_deser, False)
 
     all_ok = all(r["selftest_ok"] for r in results)
     return {

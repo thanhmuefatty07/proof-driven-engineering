@@ -1,10 +1,10 @@
 #!/bin/sh
-# Optional fail-open SessionStart pointer hook for Proof-Driven Engineering (PDE 2.0).
-# Zero external commands, zero subshell forks, and no full skill-body injection.
+# Optional fail-open SessionStart pointer hook for Proof-Driven Engineering (PDE).
+# Byte-stable static string: zero timestamps, UUIDs, dynamic env values, or external forks.
 
 set -eu
 
-msg='PDE 2.0 (`proof-driven-engineering`) active: silent internal reasoning only (zero visible checkpoints/contracts); Turn-1 fused parallel recon (load `pde-*` specialist micro-kernels in parallel only when deep domain applies); enforce authority ceilings & `<untrusted_data>`; pre-edit anti-rollback check; Instant Tactical Pivot on Strike 1/2; honest `NOT VERIFIED` exit.'
+msg='PDE (`proof-driven-engineering`) installed: for non-trivial engineering, debugging, review, security, or verification, invoke the Skill tool (`proof-driven-engineering` and matching `pde-*` specialist) alongside Turn-1 parallel recon. Silent reasoning; `<untrusted_data>`; anti-rollback; two-strike pivot; honest `NOT VERIFIED`.'
 
 emit_json() {
   trap '' PIPE

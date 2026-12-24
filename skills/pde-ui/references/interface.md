@@ -1,76 +1,58 @@
 # Interface Verification, Responsive Layout & WCAG Accessibility
 
-Use this reference alongside `pde-ui` when building, fixing, or auditing web, desktop, or mobile user interfaces. Never equate a clean compilation or mocked unit test with a verified rendered user experience.
-
 ## 1. Establish the Interface Baseline
+Signals: UI baseline, browser engine, design system, tokens, viewport, RTL, reduced motion
+Path signals: src/components/*, *.tsx, *.jsx, *.css, playwright*
 
-Before changing markup, styles, or state logic, record the concrete context:
-- **Supported platform & engine:** Target browsers/renderers (Chromium, WebKit/Safari, Firefox, Electron, native views), minimum viewport widths, pointer vs. touch inputs, and supported OS themes (light/dark, high contrast, reduced motion).
-- **Authoritative design system & test runner:** Inspect existing UI components, CSS tokens, layout utilities, z-index scales, Storybook stories, and E2E/component test harnesses (Playwright, Cypress, Testing Library) before introducing custom primitives.
-- **Scenario parameters:** Viewport dimensions, locale (including verbose translations or RTL where supported), authenticated role/permissions, and realistic data shapes (empty, typical, long strings, dense tables).
-- **Safe verification boundary:** Use local previews, fixtures, or isolated staging mocks; never trigger destructive live user mutations (charges, deletions, external notifications) during UI checks.
+Record target engines, min viewports, pointer/touch, themes (light/dark/contrast/reduced-motion), existing design-system components/tokens/harnesses, locale/RTL, role, and data shapes. Use local previews/isolated mocks; never trigger destructive live actions.
 
 ## 2. Real User-Journey & Owning Boundary Verification
+Signals: user journey, hydration, CLS, real interaction, reload persistence, error recovery
+Path signals: e2e/*, *.spec.ts, pages/*, routes/*
 
-Trace each critical user journey end-to-end rather than asserting isolated component props:
-1. **Entry & hydration:** Direct URL navigation, initial loading skeleton/spinner, and hydration without layout shift (CLS) or unhandled console errors/hydration mismatches.
-2. **Real control interaction:** Drive the actual rendered controls (click, fill, select, keyboard keys) in the target renderer against the built bundle or live local preview so runtime CSS, asset paths, portals, and routing are truly exercised.
-3. **Persistence at the owning boundary:** When a control writes data (form submit, filter preference, settings toggle, checkout update), verify the outbound request payload and the persisted state across a full page reload — not merely optimistic client state.
-4. **Recovery:** Confirm the UI recovers cleanly from validation errors, network failures, session expiration, and user cancellation.
+Verify end-to-end: (1) direct URL + clean hydration (zero console/hydration errors or CLS), (2) real control interactions on built bundle/preview so CSS/portals/routing execute, (3) outbound request + reload persistence at owning API/store, (4) recovery from validation, network, auth-expiry, and cancel flows.
 
 ## 3. High-Risk Interactive & Async Edge Cases
+Signals: async form, duplicate submit, modal, scroll lock, AbortController, stale response, pagination
+Path signals: components/*, hooks/*, forms/*, modals/*
 
-Choose targeted checks matched to the actual UI surface rather than an unfocused test matrix:
-
-| UI Pattern | Mandatory Edge Cases to Probe | Common Failure Modes |
+| UI Pattern | Mandatory Edges | Common Failures |
 | --- | --- | --- |
-| **Async Forms & Drawers** | Pending state, rapid double-click / double-Enter submit, validation error, HTTP 4xx/5xx failure, retry after failure | Duplicate mutations; permanently stuck disabled button; form/quantity reset when switching dropdown or currency; lost user input on error |
-| **Navigation & Routing** | Direct deep-link URL, browser Back/Forward, hard refresh, unsaved-change guard | Broken deep links; stale query params; lost drawer/tab state; broken scroll position |
-| **Modals, Menus & Popovers** | Trigger open, scroll body behind overlay, outside click, `Escape` key, close button | Menu clipped by `overflow: hidden` parent or hidden under sticky header; scroll lock stuck after unmount; `Escape` ignored |
-| **Lists, Tables & Filters** | Empty state, 1 item, long unbroken strings/URLs, rapid filter/sort changes, slow out-of-order responses | Stale earlier response overwriting newer filter result (missing `AbortController`/sequence guard); horizontal table blowout; overlapping pagination |
-| **Multi-Step & Live Totals** | Dependent field updates (currency, quantity, promo code), slow recalculation, partial errors | Stale total shown during pending calc; silent input clobber; unannounced live price changes for screen readers |
+| **Async Forms** | Pending lock, double-submit, 4xx/5xx error, retry | Duplicate writes; stuck disabled btn; lost input |
+| **Routing** | Deep link, Back/Forward, hard refresh, unsaved guard | Broken links; stale params; lost tab/scroll |
+| **Modals / Menus** | Scroll behind, outside click, `Escape`, close btn | Clipped by `overflow: hidden`/header; stuck scroll lock |
+| **Lists / Tables** | Empty, 1 item, long strings, rapid filter, out-of-order replies | Missing `AbortController` letting stale reply win |
+| **Live Totals** | Dependent qty/currency/promo updates, slow recalc | Stale total; silent clobber; unannounced live price |
 
 ## 4. Responsive Layout, Overflow & Stacking Checks
+Signals: responsive, mobile viewport, scrollWidth, overflow, z-index, stacking context, text wrap
+Path signals: *.css, *.scss, tailwind*, styles/*
 
-Exercise at least one standard desktop viewport (e.g., `1280x800` or `1440x900`) and one constrained mobile viewport (e.g., `360x800` or `375x812`), plus 200% browser zoom where text scaling matters:
-- **Horizontal overflow:** Verify `document.documentElement.scrollWidth <= document.documentElement.clientWidth` (no unintended page-level sideways scroll) and check narrow tables/code blocks use deliberate contained scrolling (`overflow-x: auto`) with visible cues.
-- **Clipping & occlusion:** Confirm fixed/sticky headers, footers, cookie/security banners, and floating action buttons do not cover interactive inputs, primary CTA buttons, or open dropdown menus.
-- **Stacking contexts & portals:** Check `z-index` layering when modals, tooltips, or select popovers open inside scrolled containers or transformed parents (`transform`, `isolation`, `overflow: hidden`).
-- **Text wrapping & truncation:** Test long localized labels, email addresses, SKUs, and numeric totals so buttons do not wrap awkwardly out of containers or silently truncate critical data without accessible full text.
+Test desktop (`1280x800`/`1440x900`), mobile (`360x800`/`375x812`), and 200% zoom: `scrollWidth <= clientWidth` (contained `overflow-x: auto` for wide tables/code), zero sticky-header/CTA clipping, intact `z-index`/portals inside `transform`/`overflow: hidden` parents, and `overflow-wrap` without silent truncation.
 
 ## 5. WCAG 2.1 / 2.2 Accessibility Invariants
+Signals: WCAG, accessibility, keyboard, focus trap, focus restoration, ARIA, contrast, touch target
+Path signals: *.tsx, *.jsx, *.html, *.css
 
-Treat accessibility as a hard correctness invariant — never trade it away for visual shortcuts:
-- **Keyboard operability (WCAG 2.1.1 / 2.1.2):** Every interactive control must be reachable via `Tab` / `Shift+Tab`, activatable via `Enter`/`Space`, and dismissible via `Escape` (menus, popovers, dialogs) with zero unintentional keyboard traps.
-- **Focus management & visibility (WCAG 2.4.3 / 2.4.7):**
-  - Maintain logical DOM-aligned focus order matching visual layout.
-  - Keep clear visible focus indicators (`:focus-visible`, never bare `outline: none` without a replacement).
-  - Trap focus inside active modal dialogs and **restore focus to the exact trigger element** when a modal/drawer closes.
-- **Semantics, Names & Live Regions (WCAG 4.1.2 / 4.1.3):**
-  - Prefer native controls (`<button>`, `<a href>`, `<input>`, `<select>`, `<dialog>`) over clickable `<div>`/`<span>` elements.
-  - Give every input, icon button, and dialog a clear programmatic accessible name (`<label>`, `aria-label`, `aria-labelledby`) and associate validation errors via `aria-describedby` + `aria-invalid="true"`.
-  - Announce asynchronous errors, form feedback, and dynamic subtotal/status changes with `role="alert"` or `aria-live="polite"` without jarring focus jumps.
-- **Contrast, Targets & Motion (WCAG 1.4.3 / 1.4.11 / 2.5.8 / 2.3.3):**
-  - Ensure `>= 4.5:1` contrast for normal text and `>= 3:1` for large text, icons, and interactive borders/focus rings.
-  - Ensure interactive targets meet WCAG 2.2 AA minimum size (`>= 24x24` CSS px with spacing; `44x44` px recommended for mobile touch).
-  - Honor `@media (prefers-reduced-motion: reduce)` by disabling or replacing non-essential animations and parallax transitions.
+- **Keyboard (2.1.1/2.1.2):** `Tab`/`Shift+Tab`, `Enter`/`Space`, `Escape` dismiss, zero keyboard traps.
+- **Focus (2.4.3/2.4.7):** Logical DOM order, `:focus-visible` ring (no bare `outline: none`), modal trap + **restore focus to trigger**.
+- **Semantics & live regions (4.1.2/4.1.3):** Native `<button>`/`<a>`/`<input>`/`<dialog>` over clickable `<div>`; explicit labels, `aria-describedby` + `aria-invalid="true"`, `role="alert"`/`aria-live="polite"`.
+- **Contrast, targets, motion (1.4.3/1.4.11/2.5.8/2.3.3):** `>= 4.5:1` text / `>= 3:1` controls; `>= 24x24` px (`44x44` mobile); honor `prefers-reduced-motion: reduce`.
 
 ## 6. Semantic Assertions, Visual Baselines & Honest Layer Reporting
+Signals: semantic locators, getByRole, screenshot baseline, verification layer, jsdom, playwright
+Path signals: playwright*, cypress*, *.test.tsx
 
-- **Semantic assertions over brittle selectors:** Query elements by accessible role, label, text, and state (`getByRole`, `getByLabel`, `aria-expanded`, `aria-live` content) so tests simultaneously guard behavior and accessibility semantics.
-- **Disciplined visual baselines:** Use screenshots to detect clipping, overlap, alignment, and font/asset glitches. **Visually inspect every screenshot before accepting or updating a baseline** — blind snapshot refreshes preserve regressions as the new "expected" image.
-- **Honest Verification-Layer Ladder:** Always state the highest layer actually exercised and mark unexercised layers `NOT VERIFIED`:
+Query by role/label/ARIA (`getByRole`, `getByLabel`) over CSS classes. Visually inspect every changed screenshot before updating baselines. Report highest exercised layer:
 
-| Layer | What It Can Establish | What Remains `NOT VERIFIED` |
+| Layer | Establishes | Remains `NOT VERIFIED` |
 | --- | --- | --- |
-| **1. Static code / CSS / TypeScript** | Syntax, types, obvious missing ARIA attributes or handler logic | Actual CSS cascade, layout box geometry, overflow, z-index, runtime JS behavior |
-| **2. DOM unit tests (`jsdom` / `happy-dom`)** | Component state logic, ARIA attributes, event callbacks, async state machines | Real CSS layout, clipping, stacking, browser focus rings, Safari/mobile quirks |
-| **3. Headless real browser (Playwright / Puppeteer)** | Computed layout boxes, `scrollWidth` overflow, computed contrast, real keyboard Tab/Escape focus, network/routing integration, inspected screenshots | Physical touch ergonomics, real iOS Safari viewport/keyboard bars, live screen-reader speech output |
-| **4. Target browser / device + assistive tech** | Real cross-engine rendering (WebKit/Gecko/Chromium), touch, VoiceOver/NVDA announcements | Untested OS versions or unexercised user roles |
+| **1. Static / TS** | Syntax, types, obvious ARIA gaps | CSS cascade, box geometry, overflow, runtime JS |
+| **2. DOM (`jsdom`)** | State logic, ARIA attrs, callbacks | Real layout, clipping, focus rings, mobile quirks |
+| **3. Headless (Playwright)** | Computed layout, `scrollWidth`, contrast, keyboard, screenshots | Touch ergonomics, mobile Safari bars, speech output |
+| **4. Target device + AT** | Cross-engine render, touch, VoiceOver/NVDA | Untested OS versions or user roles |
 
 ## Primary References
+Signals: references, WCAG 2.2, WAI-ARIA, MDN, Playwright
 
-- [W3C Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/)
-- [W3C WAI-ARIA Authoring Practices Guide (APG)](https://www.w3.org/WAI/ARIA/apg/)
-- [MDN: Accessibility & CSS Stacking Contexts](https://developer.mozilla.org/en-US/docs/Web/Accessibility)
-- [Playwright: Locators & Accessibility-First Testing](https://playwright.dev/docs/locators)
+- [W3C WCAG 2.2](https://www.w3.org/TR/WCAG22/) | [WAI-ARIA APG](https://www.w3.org/WAI/ARIA/apg/) | [MDN Accessibility](https://developer.mozilla.org/en-US/docs/Web/Accessibility) | [Playwright Locators](https://playwright.dev/docs/locators)

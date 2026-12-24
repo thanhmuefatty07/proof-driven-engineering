@@ -10,6 +10,16 @@
       {
         "command": "./hooks/run-hook.cmd pre-compact"
       }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "./hooks/run-hook.cmd pre-tool-guard"
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "./hooks/run-hook.cmd post-tool-compact"
+      }
     ]
   }
 }

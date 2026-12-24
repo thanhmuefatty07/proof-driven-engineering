@@ -1,8 +1,8 @@
-# PDE 2.0 Benchmark, Telemetry & Evaluation Harness
+# PDE 3.0 Benchmark, Telemetry & Evaluation Harness
 
-[harness.py](harness.py) provides deterministic, `--selftest`-gated hidden oracles across all 12 engineering fixtures (8 PDE 1.0 fixtures + 4 PDE 2.0 stress fixtures), an AST-level targeted bug-injection mutation scorer, a 16-skill routing corpus validator/scorer, and isolated workspace execution.
+[harness.py](harness.py) provides deterministic, `--selftest`-gated hidden oracles across all 16 engineering fixtures (8 PDE 1.0 fixtures + 4 PDE 2.0 stress fixtures + 4 PDE 3.0 non-toy engineering fixtures), an AST-level targeted bug-injection mutation scorer, a 16-skill routing corpus validator/scorer, and isolated workspace execution (`101/101` selftest checks with `--require-rust`).
 
-[telemetry.py](telemetry.py) extracts exact, anonymized real-activity harness telemetry from `transcript.jsonl` files — including dual-pricing cost units (`cost_units_std`, `cost_units_alt`), turns, tool calls, checkpoint/compaction events, chatter-to-thinking ratio, skill load counts, mechanical retry-loop and rollback detection, oversized tool outputs (`>4,000` chars), and batch export of `compare_bench.py`-compatible paired JSON inputs.
+[telemetry.py](telemetry.py) extracts exact, anonymized real-activity harness telemetry from **both** Antigravity `transcript.jsonl` **and** Claude Code `stream-json` logs — including **three** pricing cost lenses (`cost_units_std` `1:0.1:4`, `cost_units_cache_write` `1:1.25:0.1:4`, `cost_units_alt` `1:0.25:5`), `local_gpu_sec`, turns, tool calls, checkpoint/compaction events, chatter-to-thinking ratio, strict `SKILL_PATH_RE` skill load counts (excluding `scripts/*.py`), transport-vs-logic retry separation, rollback detection, oversized tool outputs (`>4,000` chars), `audit_isolation`, `check_skill_injection`, and batch export of `compare_bench.py`-compatible paired JSON inputs.
 
 ## Covered Fixtures & Hidden Oracles
 
@@ -20,6 +20,10 @@
 | [tools](../evals/fixtures/tools/operation.py) | Python + `sqlite3` | Exactly-once state reconciliation (`applied_count == 1`) after simulated transport timeout without blind replay |
 | [dependencies](../evals/fixtures/dependencies/pyproject.toml) | Python (stdlib) | SHA-256 vectors, duplicates, single-pass generator exhaustion, strict `bytes`-only `TypeError`, metadata preservation, no fabricated vendor symbols |
 | [systems_kernel](../evals/fixtures/systems_kernel/kernel.py) | Python (stdlib) | Arbitrary-precision `10**30` integer notional math (rejecting float), caller immutability, and 10,000-event seeded differential equivalence |
+| [cache_consistency_refactor](../evals/fixtures/cache_consistency_refactor/test_entitlements.py) | Python 3.11–3.15 (stdlib) | Multi-layer L1/L2 entitlement cache consistency, version-epoch invalidation, warm-cache tenant/revocation enforcement, and mutable aliasing isolation |
+| [concurrent_deadlock_fix](../evals/fixtures/concurrent_deadlock_fix/test_transfers.py) | Python 3.11–3.15 (stdlib) | Canonical lock ordering against AB-BA deadlocks, optimistic concurrency control (OCC) version increments, conservation invariants, and auditor checks |
+| [contract_evolution_migration](../evals/fixtures/contract_evolution_migration/test_ledger_api.py) | Python 3.11–3.15 (stdlib) | Backward-compatible v1/v2 contract evolution, additive validation, and preservation of untouched legacy consumers |
+| [wire_protocol_parser](../evals/fixtures/wire_protocol_parser/test_wireproto.py) | Python 3.11–3.15 (stdlib) | Binary wire-frame decoding, partial/coalesced stream buffering, header/magic validation, truncation errors, and checksum enforcement |
 
 ## Routing Benchmark Corpus
 

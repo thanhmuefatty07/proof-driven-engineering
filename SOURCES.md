@@ -177,6 +177,32 @@ repository.
 | [Multi-Turn Agent Failure Modes & Tactical Pivoting (LATS / Reflexion)](https://arxiv.org/abs/2310.04406) | Replace blind command retry loops with a 1-step root-cause classification and immediate tactical pivot rule inside Layer-0 and `pde-diagnose` | Verbal pivot discipline reduces cyclic retries empirically but cannot mechanically prevent stochastic detours on every task |
 | Internal 2.0.0 Phase 1 4-arm ablation ([VALIDATION.md](VALIDATION.md)) | Empirically selected `cand_b_fused_imp` (telegraphic imperative Fused-Turn kernel; `SIGNIFICANT_IMPROVEMENT` on `llm_turns`, `tool_calls`, `total_input_tokens`, and `uncached_input_tokens` vs `1.0.0`) and rejected symbolic state-machine DSL (`cand_c_fused_dsl`, which regressed uncached input `+13.5%` and chatter `+177.6%`) | Single frontier model (`n=4` non-toy tasks, `k=1` per cell); validated at larger scale in Phase 4B (`62` cells across `10` tasks × `5` arms + `k=2` repeats) |
 
+## Multi-Model Deterministic Skill OS, Sidecars & Clean-Room Security Comparators (3.0.0)
+
+Reviewed on 2026-12-23–24. Release `3.0.0` adds three zero-dependency Python
+3.11+ stdlib deterministic sidecars (`pde_recon.py`, `pde_audit.py`,
+`pde_check_skill.py`), the `pde-check-skill` specialist (17 auto-discoverable
+concise SDO skills), compressed `Signals:`-tagged cold `references/*.md`, sound
+lifecycle hooks (`"shell": "bash"` across `SessionStart`, `PreCompact`,
+`PreToolUse`, `PostToolUse`, `PostToolUseFailure`), and a 3-model × 5-lane
+empirical benchmark suite (`gemini-4-neon-xhigh`, `gemini-helium-xhigh`,
+`glimmer-1.5-uncensored` at untouched `xhigh` effort).
+
+**Clean-room MIT policy:** Every skill instruction, reference file, sidecar
+script, hook, and fixture in this repository is independently written under
+MIT. Zero prose, code, prompts, or templates are copied from any upstream
+benchmark comparator listed below.
+
+| Source / Comparator | License / Origin | Role in `3.0.0` | Boundary |
+| --- | --- | --- | --- |
+| ASD-STE100 plain-imperative style | Simplified Technical English standard | Plain short imperative wording inside `SKILL.md` bodies (selected empirically in Phase 1 `dev` ablation over `v2.0.0` shorthand) | Guides clarity; does not guarantee compliance |
+| [`Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter) | MIT + CC BY 4.0 (external comparator) | Read-only Lane 3 false-positive bug-hunt benchmark baseline (`~/pde-lab/baselines/`, excluded from repo) | Zero upstream prose/code copied |
+| [`cloudflare/security-audit-skill`](https://github.com/cloudflare/security-audit-skill) | MIT (external comparator) | Read-only Lane 2 multi-language CVE diff-audit benchmark baseline | Zero upstream prose/code copied |
+| [`openai/codex-security`](https://github.com/openai/codex-security) | Apache-2.0 (external comparator) | Read-only Lane 2 & Lane 4 security benchmark baseline | Zero upstream prose/code copied |
+| [`trailofbits/skills`](https://github.com/trailofbits/skills) | Apache-2.0 / CC BY-SA (external comparator) | Read-only Lane 2 Core-4 benchmark baseline | Zero upstream prose/code copied |
+| [`karpathy-skills`](https://github.com/forrestchang/andrej-karpathy-skills), [`caveman`](https://github.com/JuliusBrussee/caveman), [`Superpowers`](https://github.com/obra/superpowers), [`Ponytail`](https://github.com/DietrichGebert/ponytail) | Upstream licenses (external comparators) | Read-only Lane 1 coding & AST mutation benchmark baselines | Zero upstream prose/code copied |
+| Internal `3.0.0` Phase 1 `dev` ablation & Phase 4 `test` H2H ([VALIDATION.md](VALIDATION.md)) | Original measurements (`n=1` `k=1` per model × task) | Selected plain-imperative wording, sidecars, sound hooks, and **empirically rejected `disable-model-invocation: true`** after Lane 5 showed Neon `84.4%` / Helium `62.5%` regression vs `rc2` 17-auto `96.9%` / `96.9%` | Pre-fix `rc1` runs are preserved transparently alongside `rc2` |
+
 ## Attribution and licensing
 
 This project uses independently written instructions and original synthetic

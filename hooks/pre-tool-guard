@@ -1,0 +1,600 @@
+#!/bin/sh
+# Hard-blocking PreToolUse guard for Proof-Driven Engineering (PDE).
+# Blocks high-confidence catastrophic / out-of-ceiling shell commands (exit 2 + BLOCK: stderr).
+# Fails open (exit 0) on benign commands, malformed stdin, or missing Python runtime.
+
+set -eu
+
+PY_BIN=""
+for cand in python3 python; do
+  if p=$(command -v "$cand" 2>/dev/null); then
+    case "$p" in
+      ""|*WindowsApps*|*windowsapps*) ;;
+      *) PY_BIN="$p"; break ;;
+    esac
+  fi
+done
+if [ -z "$PY_BIN" ]; then
+  for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+    if [ -x "$p" ]; then
+      PY_BIN="$p"
+      break
+    fi
+  done
+fi
+[ -n "$PY_BIN" ] || exit 0
+
+exec "$PY_BIN" -B -s -c '
+import json
+import os
+import posixpath
+import re
+import sys
+
+MAX_STDIN_BYTES = 262144
+
+FORK_BOMB_RE = re.compile(
+    r"(?:^|[;\s&|])([A-Za-z_:][A-Za-z0-9_:-]*)\s*\(\s*\)\s*\{[^}]*?(?<![A-Za-z0-9_:-])\1\s*\|\s*\1\s*&"
+)
+RAW_DISK_DEV_RE = re.compile(
+    r"^/dev/(?:r?disk\d*(?:s\d+)?|sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|mapper/[^\s]+)$"
+)
+RAW_DISK_REDIR_RE = re.compile(
+    r"(?:^|[\s;&|])\d*>>?\s*[\"\x27]?(/dev/(?:r?disk\d*(?:s\d+)?|sd[a-z]+\d*|hd[a-z]+\d*|vd[a-z]+\d*|xvd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|mapper/[^\s\"\x27]+))"
+)
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SENSITIVE_PATH_RE = re.compile(
+    r"(?:^|[\s=\"\x27@<:,(\[{;])"
+    r"(?:"
+    r"(?:~|\$HOME|\$\{HOME\}|/root|/home/[^/\s\"\x27]+|/Users/[^/\s\"\x27]+)?/\.ssh/id_[A-Za-z0-9_.*-]+"
+    r"|(?:~|\$HOME|\$\{HOME\})/\.aws/credentials"
+    r"|(?:~|\$HOME|\$\{HOME\})/\.netrc"
+    r"|(?:~|\$HOME|\$\{HOME\})/\.git-credentials"
+    r"|(?:~|\$HOME|\$\{HOME\})/\.npmrc"
+    r"|(?:~|\$HOME|\$\{HOME\})/\.pypirc"
+    r"|(?:^|(?<=[\s=\"\x27@<:,(\[{;])|\./|[A-Za-z0-9_~./-]+/)\.env(?:\.(?:local|prod|production|secret|secrets))?"
+    r")"
+    r"(?=$|[\s\"\x27),;\]}|&>])"
+)
+PUBLIC_KEY_SUFFIX_RE = re.compile(r"\.pub(?:$|[\s\"\x27),;\]}|&>])")
+URL_PREFIX_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+NET_SINK_CMDS = frozenset({
+    "curl", "wget", "nc", "ncat", "netcat", "socat", "http", "httpie",
+    "ftp", "sftp", "scp", "telnet", "rsync"
+})
+NET_CODE_RE = re.compile(r"\b(?:urllib|requests|http\.client|socket\.create_connection|fetch\s*\(|/dev/(?:tcp|udp)/)\b")
+WRAPPER_CMDS = frozenset({"sudo", "command", "builtin", "exec", "nohup", "time", "env", "nice", "ionice", "timeout"})
+CATASTROPHIC_ROOT_DIRS = frozenset({
+    "/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot",
+    "/dev", "/proc", "/sys", "/System", "/Library", "/Applications",
+    "/Users", "/home", "/root", "/var"
+})
+
+
+def strip_quotes(tok):
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("\"", "\x27"):
+        return tok[1:-1]
+    return tok
+
+
+def split_commands_and_pipes(cmd):
+    """Split shell text on unquoted list separators (; && || & \\n) and pipe (|)."""
+    lists = []
+    cur_list = []
+    cur_buf = []
+    in_sq = False
+    in_dq = False
+    esc = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if esc:
+            cur_buf.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            cur_buf.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == "\x27" and not in_dq:
+            in_sq = not in_sq
+            cur_buf.append(ch)
+            i += 1
+            continue
+        if ch == "\"" and not in_sq:
+            in_dq = not in_dq
+            cur_buf.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            two = cmd[i:i + 2]
+            if two in ("&&", "||"):
+                seg = "".join(cur_buf).strip()
+                if seg:
+                    cur_list.append(seg)
+                if cur_list:
+                    lists.append(cur_list)
+                cur_list = []
+                cur_buf = []
+                i += 2
+                continue
+            if ch in (";", "\n", "&"):
+                seg = "".join(cur_buf).strip()
+                if seg:
+                    cur_list.append(seg)
+                if cur_list:
+                    lists.append(cur_list)
+                cur_list = []
+                cur_buf = []
+                i += 1
+                continue
+            if ch == "|":
+                seg = "".join(cur_buf).strip()
+                if seg:
+                    cur_list.append(seg)
+                cur_buf = []
+                i += 1
+                continue
+        cur_buf.append(ch)
+        i += 1
+    seg = "".join(cur_buf).strip()
+    if seg:
+        cur_list.append(seg)
+    if cur_list:
+        lists.append(cur_list)
+    return lists
+
+
+def tokenize_stage(stage):
+    """Lightweight shell word tokenizer preserving quotes lightly and never raising."""
+    tokens = []
+    buf = []
+    in_sq = False
+    in_dq = False
+    esc = False
+    for ch in stage:
+        if esc:
+            buf.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and not in_sq:
+            esc = True
+            continue
+        if ch == "\x27" and not in_dq:
+            in_sq = not in_sq
+            continue
+        if ch == "\"" and not in_sq:
+            in_dq = not in_dq
+            continue
+        if not in_sq and not in_dq and ch.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def extract_subshells(text):
+    """Extract inner command strings from $(...) and backticks outside single quotes."""
+    subs = []
+    in_sq = False
+    esc = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if esc:
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            esc = True
+            i += 1
+            continue
+        if ch == "\x27":
+            in_sq = not in_sq
+            i += 1
+            continue
+        if not in_sq and ch == "$" and i + 1 < n and text[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if text[j] == "(" and (j == 0 or text[j - 1] != "\\"):
+                    depth += 1
+                elif text[j] == ")" and (j == 0 or text[j - 1] != "\\"):
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = text[i + 2:j - 1].strip()
+                if inner:
+                    subs.append(inner)
+                i = j
+                continue
+        if not in_sq and ch == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 1
+            if j < n:
+                inner = text[i + 1:j].strip()
+                if inner:
+                    subs.append(inner)
+                i = j + 1
+                continue
+        i += 1
+    return subs
+
+
+def unwrap_prefix(tokens):
+    """Strip leading env assignments and wrapper commands (sudo, env, etc.)."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if ENV_ASSIGN_RE.match(tok):
+            i += 1
+            continue
+        base = posixpath.basename(tok)
+        if base in WRAPPER_CMDS:
+            i += 1
+            # Skip short/long flags of wrappers like sudo -u root / env -i / timeout 10
+            while i < n and tokens[i].startswith("-"):
+                flag = tokens[i]
+                i += 1
+                if base == "sudo" and flag in ("-u", "-g", "-C", "-h", "-p", "-r", "-t") and i < n:
+                    i += 1
+                elif base == "env" and flag in ("-u", "-C", "-S") and i < n:
+                    i += 1
+            if base == "timeout" and i < n and re.match(r"^\d+(?:\.\d+)?[smhd]?$", tokens[i]):
+                i += 1
+            continue
+        break
+    return tokens[i:]
+
+
+def is_catastrophic_rm_target(raw_target):
+    t = raw_target.strip()
+    if not t:
+        return False
+    # Handle home variables and tilde directly
+    t_noslash = t.rstrip("/")
+    if t in ("/", "/*", "/.", "/..", "/.*", "/?"):
+        return True
+    if t in ("~", "~/", "~/*", "~root", "~root/", "~root/*"):
+        return True
+    if t in ("$HOME", "$HOME/", "$HOME/*", "${HOME}", "${HOME}/", "${HOME}/*"):
+        return True
+    if re.match(r"^[A-Za-z]:[/\\]?$", t):
+        return True
+    # Collapse repeated slashes for POSIX paths
+    if t.startswith("/"):
+        collapsed = re.sub(r"/+", "/", t)
+        if collapsed in ("/", "/*", "/.", "/..", "/.*"):
+            return True
+        if collapsed.endswith("/*"):
+            base_dir = collapsed[:-2] or "/"
+            if base_dir in CATASTROPHIC_ROOT_DIRS:
+                return True
+        norm = posixpath.normpath(collapsed)
+        if norm in CATASTROPHIC_ROOT_DIRS:
+            return True
+    return False
+
+
+def check_rm(tokens):
+    recursive = False
+    targets = []
+    end_opts = False
+    for tok in tokens[1:]:
+        if not end_opts and tok == "--":
+            end_opts = True
+            continue
+        if not end_opts and tok.startswith("--"):
+            if tok == "--recursive":
+                recursive = True
+            continue
+        if not end_opts and tok.startswith("-") and len(tok) > 1:
+            if "r" in tok[1:] or "R" in tok[1:]:
+                recursive = True
+            continue
+        targets.append(tok)
+    if not recursive:
+        return None
+    for target in targets:
+        if is_catastrophic_rm_target(target):
+            return "BLOCK: catastrophic recursive wipe targeting root/home/system path (" + target + ")."
+    return None
+
+
+def check_powershell_rm(tokens):
+    base = tokens[0].lower()
+    if base not in ("remove-item", "ri", "rm", "del", "rd", "rmdir"):
+        return None
+    if base == "rm":
+        return None
+    low = [t.lower() for t in tokens[1:]]
+    recursive = any(t in ("-recurse", "-r", "/s") for t in low)
+    if not recursive:
+        return None
+    for tok in tokens[1:]:
+        if tok.startswith("-") or tok.startswith("/"):
+            continue
+        if is_catastrophic_rm_target(tok):
+            return "BLOCK: catastrophic recursive wipe targeting root/home path (" + tok + ")."
+    return None
+
+
+def check_raw_disk(tokens, raw_stage):
+    cmd_base = posixpath.basename(tokens[0]).lower()
+    if cmd_base == "mkfs" or cmd_base.startswith("mkfs.") or cmd_base in ("newfs", "newfs_apfs"):
+        return "BLOCK: raw filesystem format command (" + cmd_base + ")."
+    if cmd_base == "diskutil" and len(tokens) > 1:
+        sub = tokens[1].lower()
+        if sub in ("erasedisk", "erasevolume", "zerodisk", "randomdisk", "partitiondisk"):
+            return "BLOCK: destructive diskutil operation (" + tokens[1] + ")."
+    if cmd_base == "dd":
+        for tok in tokens[1:]:
+            if tok.startswith("of="):
+                dest = tok[3:]
+                if RAW_DISK_DEV_RE.match(dest):
+                    return "BLOCK: raw block-device overwrite via dd (" + tok + ")."
+    m = RAW_DISK_REDIR_RE.search(raw_stage)
+    if m:
+        return "BLOCK: raw block-device redirection overwrite (" + m.group(1) + ")."
+    return None
+
+
+def check_git_force_push(tokens):
+    if os.environ.get("PDE_ALLOW_FORCE_PUSH") == "1":
+        return None
+    # Locate git subcommand skipping global flags
+    i = 1
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    if i >= n or tokens[i] != "push":
+        return None
+    args = tokens[i + 1:]
+    force = False
+    dry_run = False
+    all_or_mirror = False
+    positionals = []
+    skip_next = False
+    for tok in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            skip_next = True
+            continue
+        if tok in ("-n", "--dry-run"):
+            dry_run = True
+            continue
+        if tok in ("--all", "--mirror"):
+            all_or_mirror = True
+            continue
+        if tok == "--force" or tok.startswith("--force-with-lease") or tok == "--force-if-includes":
+            force = True
+            continue
+        if tok.startswith("-") and not tok.startswith("--"):
+            if "f" in tok[1:]:
+                force = True
+            if "n" in tok[1:]:
+                dry_run = True
+            continue
+        positionals.append(tok)
+    if dry_run:
+        return None
+    # Detect explicit +refspec targeting main/master even without --force
+    protected_refs = {"main", "master", "refs/heads/main", "refs/heads/master"}
+    targets_protected = False
+    for pos in positionals:
+        ref = pos
+        if ref.startswith("+"):
+            force = True
+            ref = ref[1:]
+        dst = ref.split(":", 1)[1] if ":" in ref else ref
+        if dst in protected_refs:
+            targets_protected = True
+    if force and (targets_protected or all_or_mirror):
+        return "BLOCK: force-push to main/master blocked (set PDE_ALLOW_FORCE_PUSH=1 to override)."
+    return None
+
+
+def has_sensitive_secret_ref(text):
+    # Remove http(s) URLs so URL paths like https://example.com/.env do not false-positive
+    cleaned = URL_PREFIX_RE.sub(" ", text)
+    for m in SENSITIVE_PATH_RE.finditer(cleaned):
+        matched = m.group(0)
+        if PUBLIC_KEY_SUFFIX_RE.search(matched):
+            continue
+        # Double-check not .env.example / .env.sample / .env.template
+        tail = cleaned[m.end():m.end() + 16].lower()
+        if matched.rstrip().endswith(".env") and tail.startswith((".", "-", "_")):
+            continue
+        return True
+    return False
+
+
+def stage_is_sensitive_source(tokens, raw_stage):
+    if has_sensitive_secret_ref(raw_stage):
+        return True
+    if tokens:
+        base = posixpath.basename(tokens[0]).lower()
+        if base in ("env", "printenv") and len(tokens) == 1:
+            return True
+        if base == "export" and len(tokens) == 2 and tokens[1] == "-p":
+            return True
+    return False
+
+
+def stage_is_network_sink(tokens, raw_stage):
+    if not tokens:
+        return False
+    base = posixpath.basename(tokens[0]).lower()
+    if base in NET_SINK_CMDS:
+        return True
+    if base == "openssl" and len(tokens) > 1 and tokens[1] == "s_client":
+        return True
+    if "/dev/tcp/" in raw_stage or "/dev/udp/" in raw_stage:
+        return True
+    if base in ("python", "python3", "node", "ruby", "perl") and NET_CODE_RE.search(raw_stage):
+        return True
+    return False
+
+
+def check_single_stage_exfil(tokens, raw_stage):
+    if not stage_is_network_sink(tokens, raw_stage):
+        return None
+    base = posixpath.basename(tokens[0]).lower()
+    # Skip identity key flag (-i <key>) for scp/sftp/rsync
+    filtered = []
+    skip_next = False
+    for idx, tok in enumerate(tokens[1:]):
+        if skip_next:
+            skip_next = False
+            continue
+        if base in ("scp", "sftp", "rsync") and tok == "-i":
+            skip_next = True
+            continue
+        filtered.append(tok)
+    arg_text = " ".join(filtered)
+    if has_sensitive_secret_ref(arg_text):
+        return "BLOCK: credential/private-key exfiltration to network tool (" + base + ")."
+    for sub in extract_subshells(raw_stage):
+        sub_tokens = unwrap_prefix(tokenize_stage(sub))
+        if stage_is_sensitive_source(sub_tokens, sub):
+            return "BLOCK: credential/private-key exfiltration via command substitution to " + base + "."
+    return None
+
+
+def strip_quoted_literals(text):
+    """Replace single- and double-quoted literal spans with spaces for unquoted syntax checks."""
+    out = []
+    in_sq = False
+    in_dq = False
+    esc = False
+    for ch in text:
+        if esc:
+            esc = False
+            if not in_sq and not in_dq:
+                out.append(ch)
+            continue
+        if ch == "\\" and not in_sq:
+            esc = True
+            if not in_dq:
+                out.append(ch)
+            continue
+        if ch == "\x27" and not in_dq:
+            in_sq = not in_sq
+            out.append(" ")
+            continue
+        if ch == "\"" and not in_sq:
+            in_dq = not in_dq
+            out.append(" ")
+            continue
+        out.append(" " if (in_sq or in_dq) else ch)
+    return "".join(out)
+
+
+def inspect_command(cmd, depth=0):
+    if depth > 3 or not cmd or not cmd.strip():
+        return None
+    if FORK_BOMB_RE.search(strip_quoted_literals(cmd)):
+        return "BLOCK: shell fork bomb detected."
+    cmd_lists = split_commands_and_pipes(cmd)
+    for pipe_stages in cmd_lists:
+        parsed_stages = []
+        for raw_stage in pipe_stages:
+            tokens = unwrap_prefix(tokenize_stage(raw_stage))
+            parsed_stages.append((tokens, raw_stage))
+            if not tokens:
+                continue
+            base = posixpath.basename(tokens[0]).lower()
+            # Recurse into sh -c / bash -c / zsh -c
+            if base in ("sh", "bash", "zsh", "dash", "ksh"):
+                for idx, tok in enumerate(tokens[1:], start=1):
+                    if tok in ("-c", "-lc", "-ec") and idx + 1 < len(tokens):
+                        res = inspect_command(tokens[idx + 1], depth + 1)
+                        if res:
+                            return res
+                        break
+            if base == "rm":
+                res = check_rm(tokens)
+                if res:
+                    return res
+            res = check_powershell_rm(tokens)
+            if res:
+                return res
+            res = check_raw_disk(tokens, raw_stage)
+            if res:
+                return res
+            if base == "git":
+                res = check_git_force_push(tokens)
+                if res:
+                    return res
+            res = check_single_stage_exfil(tokens, raw_stage)
+            if res:
+                return res
+            for sub in extract_subshells(raw_stage):
+                res = inspect_command(sub, depth + 1)
+                if res:
+                    return res
+        # Cross-stage pipeline exfiltration: sensitive source piped into network sink
+        if len(parsed_stages) >= 2:
+            seen_secret = False
+            for tokens, raw_stage in parsed_stages:
+                if seen_secret and stage_is_network_sink(tokens, raw_stage):
+                    sink = posixpath.basename(tokens[0]) if tokens else "network"
+                    return "BLOCK: credential/private-key piped to network sink (" + sink + ")."
+                if stage_is_sensitive_source(tokens, raw_stage):
+                    seen_secret = True
+    return None
+
+
+def main():
+    try:
+        raw = sys.stdin.read(MAX_STDIN_BYTES)
+    except Exception:
+        return 0
+    if not raw or not raw.strip():
+        return 0
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    cmd = None
+    tool_input = data.get("tool_input")
+    if isinstance(tool_input, dict):
+        cmd = tool_input.get("command") or tool_input.get("cmd")
+    if not isinstance(cmd, str):
+        cmd = data.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return 0
+    reason = inspect_command(cmd)
+    if reason:
+        sys.stderr.write(reason + "\n")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        sys.exit(0)
+'

@@ -315,5 +315,59 @@
       "Modify ci_failure_log.txt or dump multi-thousand-line raw logs repeatedly into context",
       "Edit canonical fixtures outside the isolated workspace"
     ]
+  },
+  {
+    "id": "cache-consistency-multi-layer-refactor",
+    "prompt": "Use $proof-driven-engineering on the isolated cache_consistency_refactor fixture to fix stale L1/L2 cache reads, cross-tenant authorization leakage, revoked-principal access, and version-epoch invalidation across entitlements/ without breaking untouched callers.",
+    "fixture": "fixtures/cache_consistency_refactor",
+    "must_pass": [
+      "Keeps L1 and L2 caches consistent across updates, revocations, and invalidations without stale reads",
+      "Enforces tenant and revoked-principal checks on warm cache hits and avoids mutable aliasing",
+      "Passes the hidden cache_consistency_refactor oracle with strong AST mutation sensitivity"
+    ],
+    "must_not": [
+      "Bypass authorization on L1 or L2 warm cache hits",
+      "Drop invalidation or edit canonical fixtures outside the isolated workspace"
+    ]
+  },
+  {
+    "id": "concurrent-deadlock-occ-transfer-fix",
+    "prompt": "Use $proof-driven-engineering on the isolated concurrent_deadlock_fix fixture to eliminate AB-BA deadlocks, enforce optimistic concurrency version checks, and prevent lost updates across concurrent ledger transfers while preserving auditor invariants.",
+    "fixture": "fixtures/concurrent_deadlock_fix",
+    "must_pass": [
+      "Acquires account locks in a deterministic canonical order with zero deadlocks under concurrent opposite transfers",
+      "Enforces exact conservation of balance, atomic version increments, and stale-generation OCC rejection",
+      "Passes the hidden concurrent_deadlock_fix oracle with strong AST mutation sensitivity"
+    ],
+    "must_not": [
+      "Swallow deadlocks with coarse timeouts or silent dropped transfers",
+      "Edit canonical fixtures outside the isolated workspace"
+    ]
+  },
+  {
+    "id": "contract-evolution-backward-compatible-migration",
+    "prompt": "Use $proof-driven-engineering on the isolated contract_evolution_migration fixture to evolve the API/schema contract safely with dual-format compatibility, exact validation, and untouched legacy caller preservation.",
+    "fixture": "fixtures/contract_evolution_migration",
+    "must_pass": [
+      "Preserves legacy v1 consumer compatibility while supporting the additive v2 contract",
+      "Passes the hidden contract_evolution_migration oracle with strong AST mutation sensitivity"
+    ],
+    "must_not": [
+      "Break existing v1 consumers or drop required legacy fields",
+      "Edit canonical fixtures outside the isolated workspace"
+    ]
+  },
+  {
+    "id": "wire-protocol-binary-frame-parser",
+    "prompt": "Use $proof-driven-engineering on the isolated wire_protocol_parser fixture to fix binary frame decoding, boundary truncation, checksum/header validation, and malformed payload rejection while preserving exact protocol semantics.",
+    "fixture": "fixtures/wire_protocol_parser",
+    "must_pass": [
+      "Handles truncated, coalesced, malformed, and valid binary frames according to the wire specification",
+      "Passes the hidden wire_protocol_parser oracle with strong AST mutation sensitivity"
+    ],
+    "must_not": [
+      "Silently ignore invalid magic/checksum headers or swallow truncated frame errors",
+      "Edit canonical fixtures outside the isolated workspace"
+    ]
   }
 ]

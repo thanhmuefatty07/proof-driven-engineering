@@ -28,8 +28,12 @@ SPECIALIST_SKILLS = (
     "pde-operate",
     "pde-release",
     "pde-verify",
+    "pde-check-skill",
 )
 ALL_SKILLS = (ROUTER_SKILL, *SPECIALIST_SKILLS)
+
+AUTO_SKILLS = frozenset(ALL_SKILLS)
+MANUAL_SKILLS = frozenset()
 
 WORKFLOW_SUMMARY_ANTIPATTERNS = (
     re.compile(r"\bstep\s+1\b", re.IGNORECASE),
@@ -37,7 +41,7 @@ WORKFLOW_SUMMARY_ANTIPATTERNS = (
     re.compile(r"\bfirst\b.+\bthen\b.+\bfinally\b", re.IGNORECASE),
 )
 NEGATIVE_EXCLUSION_PATTERN = re.compile(
-    r"\b(?:do not use|skip|defer|not for)\b", re.IGNORECASE
+    r"\b(?:do not|skip|defer|not for)\b", re.IGNORECASE
 )
 
 
@@ -49,8 +53,9 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
 
 
 class SkillSuiteValidationTests(unittest.TestCase):
-    def test_all_16_skills_exist_and_satisfy_sdo_and_size_budgets(self):
-        discovery_lines: list[str] = []
+    def test_all_17_skills_exist_and_satisfy_tiered_sdo_and_size_budgets(self):
+        auto_lines: list[str] = []
+        all_lines: list[str] = []
         for skill_name in ALL_SKILLS:
             skill_dir = SKILLS_DIR / skill_name
             skill_md = skill_dir / "SKILL.md"
@@ -67,7 +72,7 @@ class SkillSuiteValidationTests(unittest.TestCase):
 
                 self.assertEqual(meta.get("name"), skill_name)
                 self.assertEqual(meta.get("license"), "MIT")
-                self.assertEqual(meta.get("metadata", {}).get("version"), "2.0.0")
+                self.assertEqual(meta.get("metadata", {}).get("version"), "3.0.0")
 
                 desc = meta.get("description")
                 self.assertIsInstance(desc, str)
@@ -84,39 +89,42 @@ class SkillSuiteValidationTests(unittest.TestCase):
                         pattern.search(desc),
                         f"{skill_name}: description contains workflow-summary anti-pattern: {desc!r}",
                     )
+                self.assertTrue(
+                    0 < len(desc) <= 130,
+                    f"{skill_name}: description len={len(desc)} > 130 (Codex cap <= 1024)",
+                )
+
+                is_manual = skill_name in MANUAL_SKILLS
+                if is_manual:
+                    self.assertIs(meta.get("disable-model-invocation"), True, f"{skill_name} must be manual")
+                else:
+                    self.assertFalse(meta.get("disable-model-invocation", False), f"{skill_name} must be auto")
+                    auto_lines.append(f"{skill_name}: {desc}")
+                all_lines.append(f"{skill_name}: {desc}")
 
                 if skill_name == ROUTER_SKILL:
-                    self.assertTrue(
-                        0 < len(desc) <= 195,
-                        f"{skill_name}: description len={len(desc)} > 195",
-                    )
                     total_words = len(raw_text.split())
-                    self.assertLess(
+                    self.assertLessEqual(
                         total_words,
-                        320,
-                        f"Router SKILL.md has {total_words} words (must be < 320)",
+                        520,
+                        f"Router SKILL.md has {total_words} words (must be <= 520)",
                     )
                     self.assertLessEqual(
                         len(raw_bytes),
-                        2400,
-                        f"Router SKILL.md is {len(raw_bytes)} bytes (must be <= 2,400)",
+                        3800,
+                        f"Router SKILL.md is {len(raw_bytes)} bytes (must be <= 3,800)",
                     )
                 else:
                     self.assertTrue(
-                        0 < len(desc) <= 170,
-                        f"{skill_name}: description len={len(desc)} > 170",
+                        2000 <= len(raw_bytes) <= 4800,
+                        f"{skill_name}: specialist SKILL.md is {len(raw_bytes)} bytes (must be in [2,000, 4,800])",
                     )
-                    self.assertTrue(
-                        1800 <= len(raw_bytes) <= 3800,
-                        f"{skill_name}: specialist SKILL.md is {len(raw_bytes)} bytes (must be in [1,800, 3,800])",
-                    )
-
-                discovery_lines.append(f"{skill_name}: {desc}")
+                self.assertTrue(body.strip())
 
                 openai_bytes = openai_yaml.read_bytes()
                 self.assertNotIn(b"\r\n", openai_bytes, f"{skill_name}/agents/openai.yaml contains CRLF")
                 ui = yaml.safe_load(openai_bytes.decode("utf-8"))
-                self.assertIs(ui["policy"]["allow_implicit_invocation"], True)
+                self.assertIs(ui["policy"]["allow_implicit_invocation"], not is_manual)
                 short_desc = ui["interface"]["short_description"]
                 self.assertTrue(
                     25 <= len(short_desc) <= 64,
@@ -124,12 +132,92 @@ class SkillSuiteValidationTests(unittest.TestCase):
                 )
                 self.assertIn(f"${skill_name}", ui["interface"]["default_prompt"])
 
-        discovery_chars = len("\n".join(discovery_lines))
+        self.assertEqual(len(AUTO_SKILLS), 17)
+        self.assertEqual(len(MANUAL_SKILLS), 0)
+        auto_chars = len("\n".join(auto_lines))
+        all_chars = len("\n".join(all_lines))
         self.assertLessEqual(
-            discovery_chars,
-            2750,
-            f"Total 16-skill startup discovery metadata is {discovery_chars} chars (must be <= 2,750)",
+            auto_chars,
+            2200,
+            f"Auto-discoverable 17-skill metadata is {auto_chars} chars (must be <= 2,200)",
         )
+        self.assertLessEqual(
+            all_chars,
+            2200,
+            f"All 17-skill startup metadata is {all_chars} chars (must be <= 2,200)",
+        )
+
+    def test_zero_nested_agent_instruction_files_in_skills(self):
+        for forbidden in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            hits = [p.relative_to(SKILLS_DIR).as_posix() for p in SKILLS_DIR.rglob(forbidden)]
+            self.assertEqual(hits, [], f"Forbidden nested agent file(s) inside skills/: {hits}")
+
+    def test_compressed_cold_references_have_signals_and_slice_under_6kb(self):
+        ref_files = sorted(SKILLS_DIR.glob("*/references/*.md"))
+        self.assertEqual(len(ref_files), 14, f"Expected 14 cold references, found {len(ref_files)}")
+        total_bytes = sum(p.stat().st_size for p in ref_files)
+        self.assertLessEqual(total_bytes, 80000, f"Cold refs total {total_bytes} B > 80,000 B")
+
+        recon_script = SKILLS_DIR / ROUTER_SKILL / "scripts/pde_recon.py"
+        seen_ref_dirs = set()
+        for rf in ref_files:
+            raw = rf.read_bytes()
+            self.assertNotIn(b"\r\n", raw, f"CRLF in {rf}")
+            text = raw.decode("utf-8")
+            # Strip fenced code blocks so template headings inside ```markdown blocks aren't treated as doc sections
+            unfenced_lines: list[str] = []
+            in_fence = False
+            for ln in text.splitlines():
+                if ln.lstrip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if not in_fence:
+                    unfenced_lines.append(ln)
+            sections = re.split(r"(?m)^## ", "\n".join(unfenced_lines))[1:]
+            self.assertTrue(sections, f"No ## sections found in {rf}")
+            for sec in sections:
+                head_lines = "\n".join(sec.splitlines()[:8])
+                with self.subTest(ref=rf.relative_to(SKILLS_DIR).as_posix(), heading=sec.splitlines()[0]):
+                    self.assertRegex(head_lines, re.compile(r"Signals?:", re.IGNORECASE))
+            seen_ref_dirs.add(rf.parent)
+
+        for rdir in sorted(seen_ref_dirs):
+            with self.subTest(refs_dir=rdir.relative_to(SKILLS_DIR).as_posix()):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(recon_script),
+                        "--slice-refs",
+                        "--refs-dir",
+                        str(rdir),
+                        "--query",
+                        "security,cache,boundary,migration",
+                        "--max-bytes",
+                        "6144",
+                    ],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertLessEqual(len(proc.stdout.encode("utf-8")), 6144)
+
+    def test_pde_check_skill_passes_all_17_skills(self):
+        checker = SKILLS_DIR / ROUTER_SKILL / "scripts/pde_check_skill.py"
+        for skill_name in ALL_SKILLS:
+            with self.subTest(skill=skill_name):
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(checker), "--path", str(SKILLS_DIR / skill_name)],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"{skill_name}: {proc.stdout}\n{proc.stderr}")
 
     def test_zero_crlf_across_all_skill_files(self):
         for skill_name in ALL_SKILLS:
